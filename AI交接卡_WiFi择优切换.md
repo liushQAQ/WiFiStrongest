@@ -1,6 +1,6 @@
 # AI 交接卡 · WiFi 择优切换插件（com.liush.wifistrongest）
 
-> 交接时间：2026-11-29 19:00 · 交接人：WorkBuddy · 状态更新：2026-11-29 23:05 **helper 崩溃根因定论**（uid 嫌疑推翻：root 探针同栈崩 → 实为 GetDevice 竞态 SIGBUS + arm64e PAC 双因；v5.4.2 修复源码已写好待 CI 编译，详见「实施记录 11-13」）
+> 交接时间：2026-11-29 19:00 · 交接人：WorkBuddy · 状态更新：2026-11-30 00:45 **v5.4.2-52 已编译并双包就绪**（GetDevice 竞态 SIGBUS + arm64e PAC 双因根修；CI run#52 成功、二进制验收 PASS：helper 纯 arm64 / tweak fat；roothide 直装版 + v4 探针包已上传手机缓存、只传未装，装时机由老总定；详见「实施记录 11-13/14」）
 > 接手者读完本文即可开工，禁止脱离本文瞎改。
 
 ---
@@ -114,7 +114,9 @@ Dopamine/ElleKit rootless 越狱插件，替代闭源 StrongerFi，**跨 SSID �
     - `.ips 225317`（root，uid=0 实锤）：**SIGBUS 同栈同地址 0xdac11d50，存活 2.63s（=warmRunLoop 2.5s 跑完即崩）→ uid 501 嫌疑被推翻**，mobile/root 全崩，warmRunLoop 固定预热=竞态赌运气。
     - `.ips 230030`（root）：**崩点漂移**——存活 6.8s，GetDevice/扫描/定位目标/AssociateAsync **全部走通**，崩在 `dispatch_association_result` 的 **PAC (pointer authentication failure)**（arm64e MIG 回调）。SIGSEGV≠SIGBUS，证明 XPC 握手有时能完成：GetDevice 是竞态、arm64e PAC 是第二道坎。
     - **entitlement 排除**（ldid -e 全量输出 manager-access 在）、**trustcache 排除**（jbctl trustcache info grep 命中，roothide dpkg 自动提交正常；注意 jbctl 必须 root，MCP run_command 是 mobile 跑不了）。
-12. **v5.4.2 修复定稿（源码已写好待编译）**：① Helper/main.m 弃 GetDevice（wifiutil 十年配方=只用 CopyDevices，Copy 语义未就绪返回 NULL 可安全重试），改 0.5s 一拍轮询 CopyDevices 15s 截止；② Makefile helper 单独 `liushwifihelper_ARCHS = arm64`（弃 arm64e slice 避 PAC，tweak 本体保持 fat）。
+12. **v5.4.2 修复定稿（已编译落地，run#52）**：① Helper/main.m 弃 GetDevice（wifiutil 十年配方=只用 CopyDevices，Copy 语义未就绪返回 NULL 可安全重试），改 0.5s 一拍轮询 CopyDevices 15s 截止；② Makefile helper 单独 `liushwifihelper_ARCHS = arm64`（弃 arm64e slice 避 PAC，tweak 本体保持 fat）。CI run#52（46285174792）构建成功；产物验收 PASS（`verify_v542.py`：helper=[arm64] 单架构 PAC 免疫、tweak=[arm64+arm64e] fat）。Release v5.4.2-52 双 asset：rootless 原版 + roothide 直装版；另出 **v4 探针包**（probe_v4_arm64e.deb，payload=新 helper 装独立路径 `/usr/bin/liushwifihelper_v542`，postinst root 直跑 join，不覆盖在装 helper、不 respring）。
+    - 2026-11-30 00:44 双包已上传手机缓存 `/var/mobile/Library/Caches/ios-mcp-uploads/`（只传不装，零干扰）：`probe_v4_arm64e.deb` + `com.liush.wifistrongest_5.4.2-52_iphoneos-arm64e-roothide.deb`。装探针=先验新 helper（root 上下文，与引擎 spawn 同构）；装直装版=正式升级（respring 一次）。装哪个、何时装由老总定。
+    - 踩坑留档：build.yml 的 `on:push` 会对 main 自动构建发版——**手动 workflow_dispatch 必双跑重复 Release**（本次 dispatch run 已当场取消、保留 push run）。以后发版一律 push 自动触发，禁止手动 dispatch。
 13. **本机编译缺口（踩坑留档）**：clang64 的 ld64.lld 为 mingw 构建**无 tapi 支持**（正常 v4 tbd 报 unsupported file type）；SDK 缺 MobileWiFi.framework/tbd（CI 的 SDK 有）；无 WSL 发行版；TheosWin-master 只是脚本。**结论：本机只能语法编译，链接必须走 CI**——修复源码就绪后需老总明令触发 CI 打包。
 
 ---
@@ -154,5 +156,6 @@ Dopamine/ElleKit rootless 越狱插件，替代闭源 StrongerFi，**跨 SSID �
 | 5.3.10-47 | | 关联后 45s 全面静默期（无效但保留，防御纵深） |
 | 5.4.0-48/49 | run#48 = 46256237282 / run#49 = 46257217820 | 架构改造：切换执行移出 SpringBoard，独立工具 liushwifihelper（TOOL+entitlements+posix_spawn+结果文件）；-49 补 after-stage 显式 ldid 签 entitlements（run#48 实测多架构产物零签名） |
 | 5.4.1-51 | run#51 = 46259781131 | helper runloop 预热 2.5s（首测 .ips：GetDevice 读未就绪字典 SIGBUS）；真机装机成功、引擎健康、SpringBoard 零崩溃；三连测仍崩同栈 → 头号嫌疑 mobile uid，root 上下文实测进行中 |
+| 5.4.2-52 | run#52 = 46285174792 | helper 根修双因定稿：GetDevice→CopyDevices 0.5s 轮询 15s 截止（竞态 SIGBUS 根修，wifiutil 配方；root 探针 .ips 225317 同栈崩推翻 uid 嫌疑）+ helper 纯 arm64 弃 arm64e slice（.ips 230030 PAC failure）；已验收、双包上传手机缓存待装 |
 
-**当前装机版本：v5.4.1-51（roothide 转换装法）。最新发布：GitHub Release v5.4.1-51。**
+**当前装机版本：v5.4.1-51（roothide 转换装法）；v5.4.2-52 双包已传手机缓存、待老总定装机时机。最新发布：GitHub Release v5.4.2-52。**
