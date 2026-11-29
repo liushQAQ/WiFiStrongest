@@ -1,6 +1,6 @@
 # AI 交接卡 · WiFi 择优切换插件（com.liush.wifistrongest）
 
-> 交接时间：2026-11-29 19:00 · 交接人：WorkBuddy · 状态：v5.3.10 已装机，切换执行必崩，架构改造方案已定未实施
+> 交接时间：2026-11-29 19:00 · 交接人：WorkBuddy · 状态更新：2026-11-29 19:40 v5.4.0 已实施并出包（run#48/#49），待装机验证
 > 接手者读完本文即可开工，禁止脱离本文瞎改。
 
 ---
@@ -95,6 +95,17 @@ Dopamine/ElleKit rootless 越狱插件，替代闭源 StrongerFi，**跨 SSID �
 
 若改为进程外关联**仍然** respring，则实锤崩因不在插件代码（博通固件/其他 tweak），届时停止修改插件，转向排查共存插件。
 
+### 实施记录（2026-11-29 v5.4.0-48/49，接手 AI 落地）
+
+1. **新增 TOOL 目标 `liushwifihelper`**（小写目标名=二进制名）：`Helper/main.m`（扫描 15s/关联 30s 内置截止，runloop 用 `CFRunLoopRunInMode` 0.5s 轮询，回调只置标志不 Stop——防回调不在调度线程时停错 runloop；关联 block 捕获必须 `__block`）；entitlements 按 wifiutil 抄（manager-access + keychain-access-groups）。
+2. **engine 切换腿**：`liush_wifistrongest_executeSwitchViaHelper:`——清旧结果 → posix_spawn（stdout/stderr 落 /dev/null）→ waitpid 轮询 35s 兜底（超时 SIGKILL）→ 读 `helper_result.plist` 定成败（code=0 且 ssid 匹配）。业务结果码：10=缺 entitlement / 12=扫描超时 / 13=找不到 SSID / 14=关联超时，其余=系统关联错误码透传。
+3. **三处实证关键发现**（都已核对源码/二进制）：
+   - 🔴 iOS 16 的 `WiFiDeviceClientAssociateAsync` 实证签名 = **三参 block 形式** `(device, network, ^(int))`（tweak dlsym 三次切换成功）；wifiutil 老头文件的五参 C 回调是 iOS 7 签名，**禁抄**。
+   - 🔴 Theos SDK 的 `MobileWiFi.tbd` **没有** `WiFiDeviceClientCopyAvailableNetworks`——直链代码引用它=CI 链接失败；已知网络兜底只能走 `WiFiManagerClientCopyNetworks`（tbd 在列）。
+   - 🔴 roothide/theos fork：**多架构（arm64+arm64e）链接分支没有签名步骤**（`instance/rules.mk` 仅单架构分支有 codesign，master 只 lipo），且**全仓没有 `.entitlements` 自动发现机制**——run#48 产物实测零签名。必须在 Makefile `after-stage::` 显式 `ldid -Sliushwifihelper.entitlements`（run#49 实测嵌入成功）。
+4. **CI 验证**：run#49（46257217820）绿；deb 实测含 `var/jb/usr/bin/liushwifihelper`（fat 二进制）+ entitlements 嵌入 + 直链符号引用；产物已存 `releases/`。
+5. MobileWiFi.m 旧进程内关联方法保留未删（追加不覆盖铁律），调用点已全部改走 helper。
+
 ---
 
 ## 五、铁律（违反=事故）
@@ -107,6 +118,8 @@ Dopamine/ElleKit rootless 越狱插件，替代闭源 StrongerFi，**跨 SSID �
 6. 插件重绑成熟期 30 分钟+，成熟期内禁止反复重绑（对齐 6066 项目铁律）
 7. 修改只做被点名的，追加不覆盖；落地前查本文档与 git log 避免重复试错
 8. **禁止再尝试的已失败路线**：CFRetain 保活（5.3.9）、关联后静默期（5.3.10）、切网冷静期+空退避（5.3.4）——均为进程内方案，已证明压不住
+9. **多架构 fat 二进制没有签名**（roothide/theos per-arch 链接分支无 codesign 步骤）：凡需要 entitlement 的工具（helper 及后继），必须 Makefile `after-stage::` 显式 `ldid -S<目标名>.entitlements`；换 theos/升级 fork 后先拆包验证签名再装机
+10. **helper 关联签名禁改**：`WiFiDeviceClientAssociateAsync` 用本机实证三参 block 形式；扫描回调 `WiFiDeviceClientScanAsync` 用四参 C 函数指针形式——均以本机实跑为准，老头文件签名已失效
 
 ---
 
@@ -125,5 +138,6 @@ Dopamine/ElleKit rootless 越狱插件，替代闭源 StrongerFi，**跨 SSID �
 | 5.3.8-44 | | 白名单语义纠正：准入门槛 → 优先加分 20 |
 | 5.3.9-46 | | 关联目标 CFRetain 保活 + _scanned 加锁（无效但保留，对象生命周期正确性仍必要） |
 | 5.3.10-47 | | 关联后 45s 全面静默期（无效但保留，防御纵深） |
+| 5.4.0-48/49 | run#48 = 46256237282 / run#49 = 46257217820 | 架构改造：切换执行移出 SpringBoard，独立工具 liushwifihelper（TOOL+entitlements+posix_spawn+结果文件）；-49 补 after-stage 显式 ldid 签 entitlements；待装机验证 |
 
-**当前装机版本：v5.3.10-47。**
+**当前最新包：v5.4.0-49（releases/ 与 GitHub Release v5.4.0-49），待装机验证验收标准。装机版本此前为 v5.3.10-47。**
