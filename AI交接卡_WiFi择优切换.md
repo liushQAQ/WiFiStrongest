@@ -1,6 +1,6 @@
 # AI 交接卡 · WiFi 择优切换插件（com.liush.wifistrongest）
 
-> 交接时间：2026-11-29 19:00 · 交接人：WorkBuddy · 状态更新：2026-11-29 19:40 v5.4.0 已实施并出包（run#48/#49），待装机验证
+> 交接时间：2026-11-29 19:00 · 交接人：WorkBuddy · 状态更新：2026-11-29 20:15 v5.4.1-51 已真机装机（引擎健康/SpringBoard 零崩溃），helper 在 mobile uid 下必崩、root 上下文实测进行中（详见「实施记录 6-8」）
 > 接手者读完本文即可开工，禁止脱离本文瞎改。
 
 ---
@@ -105,6 +105,11 @@ Dopamine/ElleKit rootless 越狱插件，替代闭源 StrongerFi，**跨 SSID �
    - 🔴 roothide/theos fork：**多架构（arm64+arm64e）链接分支没有签名步骤**（`instance/rules.mk` 仅单架构分支有 codesign，master 只 lipo），且**全仓没有 `.entitlements` 自动发现机制**——run#48 产物实测零签名。必须在 Makefile `after-stage::` 显式 `ldid -Sliushwifihelper.entitlements`（run#49 实测嵌入成功）。
 4. **CI 验证**：run#49（46257217820）绿；deb 实测含 `var/jb/usr/bin/liushwifihelper`（fat 二进制）+ entitlements 嵌入 + 直链符号引用；产物已存 `releases/`。
 5. MobileWiFi.m 旧进程内关联方法保留未删（追加不覆盖铁律），调用点已全部改走 helper。
+6. **🔴 真机真相：老总手机是 roothide 不是 rootless**（get_device_info 实证：packageScheme=roothide，jbroot-9E15B1AA082656E8，iPhone15,3 iOS 16.3 20D47）。在装 v5.3.10-47 的 dpkg 记录 = `Architecture: iphoneos-arm64e` + `Pre-Depends: rootless-compat (>= 0.9)`——**装机约定 = rootless deb 转换后强装**：control 改架构 + 补 rootless-compat 预依赖，payload 路径不变（`/var/jb` 软链到 `/`，`./var/jb/*` 落到真实根路径；引擎解析的 `/var/jb/usr/bin/liushwifihelper` 与 dpkg 安装的 `/usr/bin/liushwifihelper` 恰好闭环）。rootless-compat 装法保住了用户偏好（白名单 2 个完好）。
+7. **v5.4.0 helper 真机首测崩**（.ips：liushwifihelper-2026-11-29-195214）：SIGBUS @ GetDevice 内 `objc_msgSend(hash) ← objectForKey:` ，启动后 113ms——iOS 16 WiFiManagerClient 是 XPC 异步客户端，Create 后设备字典等 wifid 回包才填好。v5.4.1（run#51）加 runloop 预热 2.5s。
+8. **v5.4.1 三连测仍崩同栈**（20:03/20:04/20:05 三份 .ips）→ runloop 时序**不是**根因。头号嫌疑 = **uid**：iOS-MCP 的 run_command 以 mobile(uid 501) 拉起（MCP 主进程本身无 root，特权操作走独立 mcp-root helper），而引擎 posix_spawn 是 root；SpringBoard 内引擎同调用序一直正常。**决定性实验 = 让引擎真实发起切换（root spawn）**：用 iOS-MCP UI 自动化在设置里连一个已存弱信号网（CGH -88）→ 引擎 2.4G 一针触发 → 扫描发现 liush 强候选 → 切换 → helper 以 root 运行。手机自动锁屏会拦 UI 自动化（锁守卫），需解锁窗口。
+9. **诊断红利**：helper 崩溃会生成标准 .ips（SpringBoard respring 时代拿不到栈）——进程外架构顺带解决了「崩溃无证据」问题。三轮 mobile-uid 崩溃期间 **SpringBoard 全程存活**（引擎心跳正常、前台正常），架构目标已实锤达成一半。
+10. **iOS-MCP 运维配方**（真机 8090，Tailscale 100.100.102.113）：`POST /upload_file` 带 X-Filename 头（**urllib 请求头会触发服务端解析器 400，必须 curl --data-binary**）→ 返回 /var/mobile/Library/Caches/ios-mcp-uploads/... 路径 → `install_app`（deb 走 dpkg，装完自动 respring）。锁屏拦截 run_command/upload/download/UI 类，放行 read_file/get_screen_info/wake_and_home/get_syslog/get_crash_logs/notifyutil 观察类。协议：纯 JSON + Mcp-Session-Id 头 + MCP-Protocol-Version: 2025-11-25。手机 Tailscale 链路会闪断（WinError 10060），脚本必须带重试+重握手。
 
 ---
 
@@ -120,6 +125,9 @@ Dopamine/ElleKit rootless 越狱插件，替代闭源 StrongerFi，**跨 SSID �
 8. **禁止再尝试的已失败路线**：CFRetain 保活（5.3.9）、关联后静默期（5.3.10）、切网冷静期+空退避（5.3.4）——均为进程内方案，已证明压不住
 9. **多架构 fat 二进制没有签名**（roothide/theos per-arch 链接分支无 codesign 步骤）：凡需要 entitlement 的工具（helper 及后继），必须 Makefile `after-stage::` 显式 `ldid -S<目标名>.entitlements`；换 theos/升级 fork 后先拆包验证签名再装机
 10. **helper 关联签名禁改**：`WiFiDeviceClientAssociateAsync` 用本机实证三参 block 形式；扫描回调 `WiFiDeviceClientScanAsync` 用四参 C 函数指针形式——均以本机实跑为准，老头文件签名已失效
+11. **本机 = roothide（iphoneos-arm64e）**：装机一律走「rootless deb → control 改 arm64e + Pre-Depends rootless-compat(>=0.9) → repack → dpkg」约定；直接 dpkg 装 rootless 包报 architecture mismatch。给本机出包 CI 要不要加 roothide matrix 由老总定（转换装法已验证可用）
+12. **台账/文档类提交必须带 `[skip ci]`**——每次 push 都会出新 release（run#50 已因此白跑一次被取消）
+13. **helper 崩必有 .ips**：出问题先 `get_crash_logs` 查 liushwifihelper-*.ips，别再盲改
 
 ---
 
@@ -138,6 +146,7 @@ Dopamine/ElleKit rootless 越狱插件，替代闭源 StrongerFi，**跨 SSID �
 | 5.3.8-44 | | 白名单语义纠正：准入门槛 → 优先加分 20 |
 | 5.3.9-46 | | 关联目标 CFRetain 保活 + _scanned 加锁（无效但保留，对象生命周期正确性仍必要） |
 | 5.3.10-47 | | 关联后 45s 全面静默期（无效但保留，防御纵深） |
-| 5.4.0-48/49 | run#48 = 46256237282 / run#49 = 46257217820 | 架构改造：切换执行移出 SpringBoard，独立工具 liushwifihelper（TOOL+entitlements+posix_spawn+结果文件）；-49 补 after-stage 显式 ldid 签 entitlements；待装机验证 |
+| 5.4.0-48/49 | run#48 = 46256237282 / run#49 = 46257217820 | 架构改造：切换执行移出 SpringBoard，独立工具 liushwifihelper（TOOL+entitlements+posix_spawn+结果文件）；-49 补 after-stage 显式 ldid 签 entitlements（run#48 实测多架构产物零签名） |
+| 5.4.1-51 | run#51 = 46259781131 | helper runloop 预热 2.5s（首测 .ips：GetDevice 读未就绪字典 SIGBUS）；真机装机成功、引擎健康、SpringBoard 零崩溃；三连测仍崩同栈 → 头号嫌疑 mobile uid，root 上下文实测进行中 |
 
-**当前最新包：v5.4.0-49（releases/ 与 GitHub Release v5.4.0-49），待装机验证验收标准。装机版本此前为 v5.3.10-47。**
+**当前装机版本：v5.4.1-51（roothide 转换装法）。最新发布：GitHub Release v5.4.1-51。**
