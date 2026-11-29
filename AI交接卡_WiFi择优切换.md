@@ -1,6 +1,6 @@
 # AI 交接卡 · WiFi 择优切换插件（com.liush.wifistrongest）
 
-> 交接时间：2026-11-29 19:00 · 交接人：WorkBuddy · 状态更新：2026-11-29 20:15 v5.4.1-51 已真机装机（引擎健康/SpringBoard 零崩溃），helper 在 mobile uid 下必崩、root 上下文实测进行中（详见「实施记录 6-8」）
+> 交接时间：2026-11-29 19:00 · 交接人：WorkBuddy · 状态更新：2026-11-29 23:05 **helper 崩溃根因定论**（uid 嫌疑推翻：root 探针同栈崩 → 实为 GetDevice 竞态 SIGBUS + arm64e PAC 双因；v5.4.2 修复源码已写好待 CI 编译，详见「实施记录 11-13」）
 > 接手者读完本文即可开工，禁止脱离本文瞎改。
 
 ---
@@ -110,6 +110,12 @@ Dopamine/ElleKit rootless 越狱插件，替代闭源 StrongerFi，**跨 SSID �
 8. **v5.4.1 三连测仍崩同栈**（20:03/20:04/20:05 三份 .ips）→ runloop 时序**不是**根因。头号嫌疑 = **uid**：iOS-MCP 的 run_command 以 mobile(uid 501) 拉起（MCP 主进程本身无 root，特权操作走独立 mcp-root helper），而引擎 posix_spawn 是 root；SpringBoard 内引擎同调用序一直正常。**决定性实验 = 让引擎真实发起切换（root spawn）**：用 iOS-MCP UI 自动化在设置里连一个已存弱信号网（CGH -88）→ 引擎 2.4G 一针触发 → 扫描发现 liush 强候选 → 切换 → helper 以 root 运行。手机自动锁屏会拦 UI 自动化（锁守卫），需解锁窗口。
 9. **诊断红利**：helper 崩溃会生成标准 .ips（SpringBoard respring 时代拿不到栈）——进程外架构顺带解决了「崩溃无证据」问题。三轮 mobile-uid 崩溃期间 **SpringBoard 全程存活**（引擎心跳正常、前台正常），架构目标已实锤达成一半。
 10. **iOS-MCP 运维配方**（真机 8090，Tailscale 100.100.102.113）：`POST /upload_file` 带 X-Filename 头（**urllib 请求头会触发服务端解析器 400，必须 curl --data-binary**）→ 返回 /var/mobile/Library/Caches/ios-mcp-uploads/... 路径 → `install_app`（deb 走 dpkg，装完自动 respring）。锁屏拦截 run_command/upload/download/UI 类，放行 read_file/get_screen_info/wake_and_home/get_syslog/get_crash_logs/notifyutil 观察类。协议：纯 JSON + Mcp-Session-Id 头 + MCP-Protocol-Version: 2025-11-25。手机 Tailscale 链路会闪断（WinError 10060），脚本必须带重试+重握手。
+11. **探针包 root 实测（22:53 与 23:00，root postinst 直跑）**：
+    - `.ips 225317`（root，uid=0 实锤）：**SIGBUS 同栈同地址 0xdac11d50，存活 2.63s（=warmRunLoop 2.5s 跑完即崩）→ uid 501 嫌疑被推翻**，mobile/root 全崩，warmRunLoop 固定预热=竞态赌运气。
+    - `.ips 230030`（root）：**崩点漂移**——存活 6.8s，GetDevice/扫描/定位目标/AssociateAsync **全部走通**，崩在 `dispatch_association_result` 的 **PAC (pointer authentication failure)**（arm64e MIG 回调）。SIGSEGV≠SIGBUS，证明 XPC 握手有时能完成：GetDevice 是竞态、arm64e PAC 是第二道坎。
+    - **entitlement 排除**（ldid -e 全量输出 manager-access 在）、**trustcache 排除**（jbctl trustcache info grep 命中，roothide dpkg 自动提交正常；注意 jbctl 必须 root，MCP run_command 是 mobile 跑不了）。
+12. **v5.4.2 修复定稿（源码已写好待编译）**：① Helper/main.m 弃 GetDevice（wifiutil 十年配方=只用 CopyDevices，Copy 语义未就绪返回 NULL 可安全重试），改 0.5s 一拍轮询 CopyDevices 15s 截止；② Makefile helper 单独 `liushwifihelper_ARCHS = arm64`（弃 arm64e slice 避 PAC，tweak 本体保持 fat）。
+13. **本机编译缺口（踩坑留档）**：clang64 的 ld64.lld 为 mingw 构建**无 tapi 支持**（正常 v4 tbd 报 unsupported file type）；SDK 缺 MobileWiFi.framework/tbd（CI 的 SDK 有）；无 WSL 发行版；TheosWin-master 只是脚本。**结论：本机只能语法编译，链接必须走 CI**——修复源码就绪后需老总明令触发 CI 打包。
 
 ---
 

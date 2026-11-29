@@ -24,6 +24,10 @@ liushwifihelper_FILES = Helper/main.m
 liushwifihelper_CFLAGS = -fobjc-arc
 liushwifihelper_FRAMEWORKS = Foundation CoreFoundation
 liushwifihelper_PRIVATE_FRAMEWORKS = MobileWiFi
+# v5.4.2：helper 只编 arm64 —— arm64e slice 在 MIG 关联回调里踩 PAC 鉴权失败
+# （.ips 230030：dispatch_association_result PAC failure）；arm64 进程无 PAC，
+# wifiutil 同配方十年可用。tweak 本体保持 arm64+arm64e（SpringBoard arm64e 必需）。
+liushwifihelper_ARCHS = arm64
 
 include $(THEOS_MAKE_PATH)/tool.mk
 

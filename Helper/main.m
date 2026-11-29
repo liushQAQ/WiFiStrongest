@@ -123,18 +123,8 @@ static void liush_helper_waitFlag(int *flag, NSTimeInterval timeoutSeconds) {
     }
 }
 
-// v5.4.1 修复（真机 .ips 实证 liushwifihelper-2026-11-29-195214）：
-// iOS 16 的 WiFiManagerClient 是 XPC 异步客户端，Create 之后内部设备字典要等
-// wifid 回包（经调度的 runloop 投递）才填好。CLI 主线程不转 runloop 就调
-// GetDevice = 读半初始化悬挂字典 = SIGBUS（栈：objc_msgSend(hash) ←
-// objectForKey: ← WiFiManagerClientGetDevice ← main，启动后 113ms）。
-// SpringBoard 内引擎没这问题是因为主 runloop 常跑；CLI 必须自己先转几圈。
-static void liush_helper_warmRunLoop(NSTimeInterval seconds) {
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:seconds];
-    while ([deadline timeIntervalSinceNow] > 0) {
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.25, false);
-    }
-}
+// v5.4.1 的 warmRunLoop 方案已废弃（.ips 225317/230030 证明固定预热是竞态赌运气，
+// root 上下文也躲不过）。v5.4.2 改为 CopyDevices 轮询（见 main）。
 
 int main(int argc, char **argv) {
     @autoreleasepool {
@@ -156,25 +146,28 @@ int main(int argc, char **argv) {
         }
         // 回调走 runloop 投递，必须先把 manager 挂上主 runloop（与 tweak 侧同配方）。
         WiFiManagerClientScheduleWithRunLoop(manager, CFRunLoopGetMain(), kCFRunLoopCommonModes);
-        // 先转 runloop 等 XPC 握手完成，再碰设备 API（v5.4.1 真机 SIGBUS 修复）。
-        liush_helper_warmRunLoop(2.5);
 
-        __liush_device_ref device = WiFiManagerClientGetDevice(manager);
-        if (!device) {
+        // v5.4.2 根修（.ips 225317 root 也崩同栈 + 230030 崩点漂移实证）：
+        // WiFiManagerClientGetDevice 读内部单例字典，XPC 握手未完成时字典悬挂，
+        // 一碰就 SIGBUS——且是竞态（2.5s 预热有时够有时不够，225317 崩、230030
+        // 同码却走通到关联）。wifiutil 十年生产配方 = 从不碰 GetDevice，只用
+        // CopyDevices（Copy 语义：未就绪返回 NULL/空数组，可安全重试）。
+        // 这里改成 0.5s 一拍轮询 CopyDevices，XPC 握手期间 runloop 持续转。
+        __liush_device_ref device = NULL;
+        NSDate *deviceDeadline = [NSDate dateWithTimeIntervalSinceNow:15.0];
+        while (!device && [deviceDeadline timeIntervalSinceNow] > 0) {
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.5, false);
             CFArrayRef devices = WiFiManagerClientCopyDevices(manager);
-            if (devices && CFArrayGetCount(devices) > 0) {
-                device = (__liush_device_ref)CFArrayGetValueAtIndex(devices, 0);
-                CFRetain(device);
+            if (devices) {
+                if (CFArrayGetCount(devices) > 0) {
+                    device = (__liush_device_ref)CFArrayGetValueAtIndex(devices, 0);
+                    CFRetain(device);  // 关联期间系统持续持有指针，生命周期同 v5.3.9 铁律
+                }
+                CFRelease(devices);
             }
-            if (devices) CFRelease(devices);
         }
         if (!device) {
-            // 还没就绪就再等一拍（绝不无休止重试 GetDevice——未就绪时它内部会崩）。
-            liush_helper_warmRunLoop(2.0);
-            device = WiFiManagerClientGetDevice(manager);
-        }
-        if (!device) {
-            liush_helper_writeResult(11, ssid, @"拿不到 WiFi 设备");
+            liush_helper_writeResult(11, ssid, @"CopyDevices 轮询 15s 拿不到 WiFi 设备");
             return 1;
         }
 
