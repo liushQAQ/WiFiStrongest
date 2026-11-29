@@ -1,4 +1,5 @@
 #import "LiushWiFiStrongestEngine.h"
+#import "LiushWiFiStrongestCrashCollector.h"
 #import "LiushWiFiStrongestConfig.h"
 #import "LiushWiFiStrongestLog.h"
 #import "LiushWiFiStrongestMobileWiFi.h"
@@ -65,6 +66,15 @@ static void liush_wifistrongest_selfCheckCallback(CFNotificationCenterRef center
     });
 }
 
+static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef center, void *observer,
+                                                  CFStringRef name, const void *object,
+                                                  CFDictionaryRef info) {
+    LiushWiFiStrongestEngine *engine = (__bridge LiushWiFiStrongestEngine *)observer;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [engine liush_wifistrongest_collectCrashReports];
+    });
+}
+
 @interface LiushWiFiStrongestEngine ()
 @property (nonatomic, strong) dispatch_queue_t queue;
 @property (nonatomic, strong) NSTimer *timer;
@@ -126,6 +136,10 @@ static void liush_wifistrongest_selfCheckCallback(CFNotificationCenterRef center
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
         (__bridge const void *)self, liush_wifistrongest_selfCheckCallback,
         (__bridge CFStringRef)LiushWiFiStrongestSelfCheckNotification, NULL,
+        CFNotificationSuspensionBehaviorDeliverImmediately);
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+        (__bridge const void *)self, liush_wifistrongest_crashReportCallback,
+        (__bridge CFStringRef)LiushWiFiStrongestCrashReportNotification, NULL,
         CFNotificationSuspensionBehaviorDeliverImmediately);
     [LiushWiFiStrongestLog liush_wifistrongest_log:@"引擎启动 v%s，静默校验间隔 %.0fs",
         LIUSH_WIFISTRONGEST_VERSION, LiushWiFiStrongestTickInterval];
@@ -192,6 +206,19 @@ static void liush_wifistrongest_selfCheckCallback(CFNotificationCenterRef center
 
 - (void)liush_wifistrongest_reloadTimer {
     // 间隔完全由配置驱动，定时器保持静默节拍，无需重建。
+}
+
+// v5.3.5：面板点「复制崩溃日志」后兜底通道——面板自己读不到时，
+// 发通知让 SpringBoard 抓一份写盘，面板再读这个文件。
+- (void)liush_wifistrongest_collectCrashReports {
+    NSString *text = LiushWiFiStrongestCollectCrashReports();
+    if (text.length == 0) {
+        text = @"（SpringBoard 侧未读到崩溃日志：近 7 天没有 .ips 文件，或沙盒不允许读取崩溃目录）";
+    }
+    NSString *path = liush_wifistrongest_crashReportOutputPath();
+    [[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]
+                              withIntermediateDirectories:YES attributes:nil error:NULL];
+    [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
 }
 
 - (void)liush_wifistrongest_forceScan {

@@ -3,6 +3,7 @@
 #import "LiushWiFiStrongestConfig.h"
 #import "LiushWiFiStrongestLog.h"
 #import "LiushWiFiStrongestWhitelistController.h"
+#import "LiushWiFiStrongestCrashCollector.h"
 #import <Preferences/PSSpecifier.h>
 #import <UIKit/UIKit.h>
 
@@ -40,6 +41,7 @@
         [self liush_wifistrongest_addButton:@"立即扫描一次" action:@selector(liush_wifistrongest_forceScanOnce:) to:items];
         [self liush_wifistrongest_addButton:@"查看运行日志" action:@selector(liush_wifistrongest_showLog:) to:items];
         [self liush_wifistrongest_addButton:@"复制日志（发 AI 排障）" action:@selector(liush_wifistrongest_copyLog:) to:items];
+        [self liush_wifistrongest_addButton:@"复制崩溃日志（查安全模式）" action:@selector(liush_wifistrongest_copyCrashReport:) to:items];
         [self liush_wifistrongest_addButton:@"清空日志" action:@selector(liush_wifistrongest_clearLog:) to:items];
         [items addObject:[PSSpecifier preferenceSpecifierNamed:@"关于" target:self
                      set:nil get:nil detail:nil cell:PSGroupCell edit:nil]];
@@ -142,6 +144,38 @@
         message:@"日志已复制，可直接粘贴发送给 AI 排障。" preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)liush_wifistrongest_copyCrashReport:(id)sender {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        // 先本进程直接读；读不到（沙盒受限）就发通知让 SpringBoard 抓一份写盘，再等它写完。
+        NSString *text = LiushWiFiStrongestCollectCrashReports();
+        if (text.length == 0) {
+            NSString *outPath = liush_wifistrongest_crashReportOutputPath();
+            [[NSFileManager defaultManager] removeItemAtPath:outPath error:NULL];
+            CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                (__bridge CFStringRef)LiushWiFiStrongestCrashReportNotification, NULL, NULL, true);
+            for (int i = 0; i < 16 && text.length == 0; i++) {
+                [NSThread sleepForTimeInterval:0.25];
+                text = [NSString stringWithContentsOfFile:outPath
+                                                 encoding:NSUTF8StringEncoding error:NULL];
+            }
+        }
+        if (text.length == 0) {
+            text = @"没抓到崩溃日志：近 7 天没有 .ips 文件，或两个进程都被沙盒拦住。\n"
+                   @"兜底：Filza 打开 /var/mobile/Library/Logs/CrashReporter 手动拷 SpringBoard-*.ips。";
+        }
+        NSString *finalText = text;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [UIPasteboard generalPasteboard].string = finalText;
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"已复制崩溃日志"
+                message:[NSString stringWithFormat:@"近 7 天摘要 + 最新一份全文已复制（%lu 字符），直接粘贴发给 AI。安全模式排障就靠它。",
+                    (unsigned long)finalText.length]
+                preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+            [self presentViewController:alert animated:YES completion:nil];
+        });
+    });
 }
 
 - (void)liush_wifistrongest_clearLog:(id)sender {
