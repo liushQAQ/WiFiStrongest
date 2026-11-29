@@ -57,28 +57,33 @@ static NSString *liush_wifistrongest_crashSummary(NSString *raw) {
     return out;
 }
 
+// 枚举崩溃目录全部 .ips，按修改时间倒序。CollectCrashReports 与分享面板共用。
+NSArray<NSDictionary *> *LiushWiFiStrongestCrashFileList(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray *dirs = @[@"/var/mobile/Library/Logs/CrashReporter",
+                      @"/var/mobile/Library/Logs/CrashReporter/Retired"];
+    NSMutableArray<NSDictionary *> *files = [NSMutableArray array];
+    for (NSString *dir in dirs) {
+        NSArray *names = [fm contentsOfDirectoryAtPath:dir error:NULL];
+        if (!names) continue;
+        for (NSString *name in names) {
+            if (![name.pathExtension.lowercaseString isEqualToString:@"ips"]) continue;
+            NSString *full = [dir stringByAppendingPathComponent:name];
+            NSDictionary *attrs = [fm attributesOfItemAtPath:full error:NULL];
+            NSDate *mtime = attrs[NSFileModificationDate] ?: [NSDate distantPast];
+            [files addObject:@{@"path": full, @"name": name, @"mtime": mtime}];
+        }
+    }
+    [files sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [b[@"mtime"] compare:a[@"mtime"]];
+    }];
+    return files;
+}
+
 NSString *LiushWiFiStrongestCollectCrashReports(void) {
     @autoreleasepool {
-        NSFileManager *fm = [NSFileManager defaultManager];
-        NSArray *dirs = @[@"/var/mobile/Library/Logs/CrashReporter",
-                          @"/var/mobile/Library/Logs/CrashReporter/Retired"];
-        NSMutableArray<NSDictionary *> *files = [NSMutableArray array];
-        for (NSString *dir in dirs) {
-            NSArray *names = [fm contentsOfDirectoryAtPath:dir error:NULL];
-            if (!names) continue;
-            for (NSString *name in names) {
-                if (![name.pathExtension.lowercaseString isEqualToString:@"ips"]) continue;
-                NSString *full = [dir stringByAppendingPathComponent:name];
-                NSDictionary *attrs = [fm attributesOfItemAtPath:full error:NULL];
-                NSDate *mtime = attrs[NSFileModificationDate] ?: [NSDate distantPast];
-                [files addObject:@{@"path": full, @"name": name, @"mtime": mtime}];
-            }
-        }
+        NSArray<NSDictionary *> *files = LiushWiFiStrongestCrashFileList();
         if (files.count == 0) return @"";
-        // 按修改时间倒序；v5.3.6 摘要改为全量，不再限 7 天/10 份。
-        [files sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-            return [b[@"mtime"] compare:a[@"mtime"]];
-        }];
 
         NSMutableString *out = [NSMutableString string];
         [out appendFormat:@"找到 %lu 份 .ips（全量摘要），路径：%@\n\n",

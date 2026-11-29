@@ -42,7 +42,7 @@
         [self liush_wifistrongest_addButton:@"查看运行日志" action:@selector(liush_wifistrongest_showLog:) to:items];
         [self liush_wifistrongest_addButton:@"复制日志（发 AI 排障）" action:@selector(liush_wifistrongest_copyLog:) to:items];
         [self liush_wifistrongest_addButton:@"复制崩溃日志（查安全模式）" action:@selector(liush_wifistrongest_copyCrashReport:) to:items];
-        [self liush_wifistrongest_addButton:@"打开崩溃目录（Filza）" action:@selector(liush_wifistrongest_openCrashDir:) to:items];
+        [self liush_wifistrongest_addButton:@"分享崩溃文件（发 AI）" action:@selector(liush_wifistrongest_shareCrashFile:) to:items];
         [self liush_wifistrongest_addButton:@"清空日志" action:@selector(liush_wifistrongest_clearLog:) to:items];
         [items addObject:[PSSpecifier preferenceSpecifierNamed:@"关于" target:self
                      set:nil get:nil detail:nil cell:PSGroupCell edit:nil]];
@@ -179,11 +179,39 @@
     });
 }
 
-- (void)liush_wifistrongest_openCrashDir:(id)sender {
-    // Filza 直开崩溃目录，想分享哪份点哪份；未装 Filza 落回提示。
-    NSURL *url = [NSURL URLWithString:
-        [NSString stringWithFormat:@"filza://view?path=%@", LiushWiFiStrongestCrashDirPath()]];
-    [self liush_wifistrongest_openURL:url fallback:nil];
+- (void)liush_wifistrongest_shareCrashFile:(id)sender {
+    // roothide 会隐藏 Filza 的 URL scheme，直开目录走不通；改在面板内弹清单 + 系统分享。
+    NSArray<NSDictionary *> *files = LiushWiFiStrongestCrashFileList();
+    if (files.count == 0) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"没有崩溃文件"
+            message:@"崩溃目录里没有 .ips，或沙盒拦住了读取。" preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    UIAlertController *pick = [UIAlertController alertControllerWithTitle:@"选一份崩溃日志分享"
+        message:@"优先选 SpringBoard / WiFiFWTrap 开头的；分享到微信/隔空投送都行，发 AI 读取即可。"
+        preferredStyle:UIAlertControllerStyleActionSheet];
+    NSUInteger shown = 0;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSDictionary *f in files) {
+        if (shown >= 10) break;
+        NSString *name = f[@"name"];
+        unsigned long long kb = [[fm attributesOfItemAtPath:f[@"path"] error:NULL][NSFileSize] unsignedLongLongValue] / 1024;
+        NSString *title = [NSString stringWithFormat:@"%@（%llu KB）", name, kb];
+        __block NSString *path = f[@"path"];
+        [pick addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            UIActivityViewController *vc = [[UIActivityViewController alloc]
+                initWithActivityItems:@[[NSURL fileURLWithPath:path]] applicationActivities:nil];
+            vc.popoverPresentationController.sourceView = self.view;
+            [self presentViewController:vc animated:YES completion:nil];
+        }]];
+        shown++;
+    }
+    [pick addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"共 %lu 份，只列最近 10 份", (unsigned long)files.count]
+        style:UIAlertActionStyleCancel handler:nil]];
+    pick.popoverPresentationController.sourceView = self.view;
+    [self presentViewController:pick animated:YES completion:nil];
 }
 
 - (void)liush_wifistrongest_clearLog:(id)sender {

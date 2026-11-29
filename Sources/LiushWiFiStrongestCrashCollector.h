@@ -15,5 +15,8 @@ static inline NSString *LiushWiFiStrongestCrashDirPath(void) {
     return @"/var/mobile/Library/Logs/CrashReporter";
 }
 
+// 崩溃文件清单（按修改时间倒序；key: path/name/mtime）。沙盒读不到返回空数组。
+NSArray<NSDictionary *> *LiushWiFiStrongestCrashFileList(void);
+
 // 返回汇总文本（v5.3.6：全量摘要 + 优先 SpringBoard/WiFiFW 相关一份全文）；无文件返回空串。
 NSString *LiushWiFiStrongestCollectCrashReports(void);
