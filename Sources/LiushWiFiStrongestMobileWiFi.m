@@ -396,7 +396,7 @@ static void liush_wifistrongest_scanCallback(LiushWiFiStrongestDeviceRef device,
 }
 
 - (NSArray<NSDictionary *> *)liush_wifistrongest_scanNetworks {
-    _scanned = nil;
+    @synchronized([LiushWiFiStrongestMobileWiFi class]) { _scanned = nil; }  // v5.3.9：加锁
     if (![self liush_wifistrongest_canScan]) return @[];
     BOOL triggered = [self liush_wifistrongest_triggerScan];
     NSArray *networks = [self liush_wifistrongest_resultNetworks];
@@ -405,7 +405,10 @@ static void liush_wifistrongest_scanCallback(LiushWiFiStrongestDeviceRef device,
             triggered ? @"扫描已触发但结果为空" : @"无法触发扫描且缓存为空"];
         return @[];
     }
-    _scanned = networks;
+    // v5.3.9：_scanned 会被扫描回调线程与本线程同时碰，读写全部加锁。
+    @synchronized([LiushWiFiStrongestMobileWiFi class]) {
+        _scanned = networks;
+    }
     NSMutableArray<NSDictionary *> *result = [NSMutableArray arrayWithCapacity:networks.count];
     for (id item in networks) {
         LiushWiFiStrongestNetworkRef network = (__bridge LiushWiFiStrongestNetworkRef)item;
@@ -452,7 +455,11 @@ static void liush_wifistrongest_scanCallback(LiushWiFiStrongestDeviceRef device,
     }
 
     NSMutableArray<NSDictionary *> *networks = [NSMutableArray array];
-    for (id item in _scanned) {
+    NSArray *scannedCopy = nil;
+    @synchronized([LiushWiFiStrongestMobileWiFi class]) {
+        scannedCopy = [_scanned copy];  // v5.3.9：快照遍历改用副本，避免遍历中被换
+    }
+    for (id item in scannedCopy) {
         LiushWiFiStrongestNetworkRef network = (__bridge LiushWiFiStrongestNetworkRef)item;
         CFStringRef name = _networkSSID ? _networkSSID(network) : NULL;
         if (!name || CFGetTypeID(name) != CFStringGetTypeID() || CFStringGetLength(name) == 0) continue;
@@ -483,14 +490,21 @@ static void liush_wifistrongest_scanCallback(LiushWiFiStrongestDeviceRef device,
 
 - (BOOL)liush_wifistrongest_associateToSSID:(NSString *)ssid {
     if (ssid.length == 0 || !_device || !_associate || !_networkSSID) return NO;
+    // v5.3.9 崩溃修复：关联期间系统会一直持有 target 指针（关联要跑好几秒），
+    // 而任何一次新扫描都会替换 _scanned 并释放旧的网络对象——对象被提前析构、
+    // 系统仍在解引用，这正是 15:32 切换瞬间安全模式的头号嫌疑。
+    // 修法：在锁内查找 target，CFRetain 出来独享，回调收尾再 CFRelease。
     LiushWiFiStrongestNetworkRef target = NULL;
-    for (id item in _scanned) {
-        LiushWiFiStrongestNetworkRef network = (__bridge LiushWiFiStrongestNetworkRef)item;
-        CFStringRef name = _networkSSID(network);
-        if (!name || CFGetTypeID(name) != CFStringGetTypeID()) continue;
-        if ([(__bridge NSString *)name isEqualToString:ssid]) {
-            target = network;
-            break;
+    @synchronized([LiushWiFiStrongestMobileWiFi class]) {
+        for (id item in _scanned) {
+            LiushWiFiStrongestNetworkRef network = (__bridge LiushWiFiStrongestNetworkRef)item;
+            CFStringRef name = _networkSSID(network);
+            if (!name || CFGetTypeID(name) != CFStringGetTypeID()) continue;
+            if ([(__bridge NSString *)name isEqualToString:ssid]) {
+                CFRetain(network);
+                target = network;
+                break;
+            }
         }
     }
     if (!target) {
@@ -499,12 +513,15 @@ static void liush_wifistrongest_scanCallback(LiushWiFiStrongestDeviceRef device,
     }
     __block int code = -1;
     dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
+    CFRetain(target);  // 关联下发前先保活：回调/系统内部异步消费 target 期间绝不能被释放
     _associate(_device, target, ^(int result) {
         code = result;
         dispatch_semaphore_signal(semaphore);
     });
     long waited = dispatch_semaphore_wait(semaphore,
         dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20 * NSEC_PER_SEC)));
+    CFRelease(target);  // 归还保活那份
+    CFRelease(target);  // 归还锁内查找那份
     if (waited != 0) {
         [LiushWiFiStrongestLog liush_wifistrongest_log:@"关联 %@ 超时（20s）", ssid];
         return NO;
