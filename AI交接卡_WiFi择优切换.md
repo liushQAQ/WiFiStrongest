@@ -1,0 +1,129 @@
+# AI 交接卡 · WiFi 择优切换插件（com.liush.wifistrongest）
+
+> 交接时间：2026-11-29 19:00 · 交接人：WorkBuddy · 状态：v5.3.10 已装机，切换执行必崩，架构改造方案已定未实施
+> 接手者读完本文即可开工，禁止脱离本文瞎改。
+
+---
+
+## 一、项目目标（老总需求，语义已定版不得再改）
+
+Dopamine/ElleKit rootless 越狱插件，替代闭源 StrongerFi，**跨 SSID 自动切换到信号最强的已存 WiFi**（不是苹果原生的同 SSID 漫游）。
+
+**定版判定链（老总多轮纠正后锁死）：**
+
+1. **触发**：当前连接的网按频段阈值跌破才扫——2.4G 一针即扫，5G 需连续 2 针确认（防抖）
+2. **候选池**：所有已保存密码的网络（无密码的也算），信号高于切换目标阈值 + 不在失败冷却；**白名单不是准入门槛**
+3. **排序**：信号分 + 5G 加分（prefer5GMaxDiff=15 的一半 7.5）+ 白名单加分（默认 20，权重高于 5G 偏好），最高分立刻连
+4. **频段判定只看信道号**（1~14=2.4G，15~196=5G，>196=5/6G），绝不看 SSID 命名（命名可能是假的）
+5. **未连接 WiFi 绝不扫描**（含手动扫描）——此状态扫描实证崩 SpringBoard
+
+**当前面板默认参数**：最短扫描间隔 10s（用户改过 5s）/ 2.4G 触发 -75 / 5G 触发 -72 / 目标阈值 -70 / 最小差值 3 / 失败冷却 300s / 锁屏不扫描 开 / 详细日志 开。
+
+---
+
+## 二、工程信息
+
+| 项 | 值 |
+|---|---|
+| 本地工程 | `E:/desktop/所有skill/tweaks/LiushWiFiStrongest` |
+| GitHub 仓库 | `liushQAQ/WiFiStrongest`（推送 main 自动触发 CI） |
+| CI | GitHub Actions macos-15，roothide/theos + iPhoneOS16.5.sdk，build.sh rootless |
+| 构建产物 | Release tag `v<版本>-<run_number>`，deb 名 `com.liush.wifistrongest_<ver>_iphoneos-arm64.deb` |
+| 版本号规则 | `control` 与 `Sources/LiushWiFiStrongestVersion.h` 两处同步改；CI 自动加 run_number 后缀；**历史构建全保留，严禁覆盖** |
+| 签名/署名 | 必须 liush |
+| 注入目标 | 仅 SpringBoard（LiushWiFiStrongest.plist） |
+
+**关键文件**：
+- `Sources/LiushWiFiStrongestEngine.m` — 决策引擎（节拍 5s NSTimer 在主线程，判定跑在自建串行队列）
+- `Sources/LiushWiFiStrongestMobileWiFi.m` — MobileWiFi 私有框架封装（全部 dlopen/dlsym，不参与链接）
+- `Sources/LiushWiFiStrongestCrashCollector.m` — 崩溃日志采集（Prefs 和 tweak 两个目标都要链接它，见 Prefs/Makefile）
+- `LiushWiFiStrongestPrefs/` — 设置面板（**无 wlan entitlement，面板内绝不能自己扫描**，v5.3.0 已砍光 GoodWiFi 功能）
+
+---
+
+## 三、核心问题（未解决，一切工作的焦点）
+
+**切换执行必崩 SpringBoard（安全模式）。** 三次实证，时间线完全一致：
+
+| 时间 | 日志证据 | 崩点 |
+|---|---|---|
+| 11-29 15:32 | 15:32:04 下发切换(-88→-70) → 15:32:15 引擎重启 | 关联下发后 ~10s |
+| 11-29 17:12 | 17:12:20 下发切换(-79→-41) → 17:12:29 引擎重启 | 关联下发后 ~9s，且该时段心跳日志消失（主线程也没了） |
+| 11-29 18:48 | 18:48:40 收到手动扫描请求 → 18:49:58 重启，期间零日志 | 手动扫描请求后立即崩 |
+
+**关键事实**：
+1. 切换本身每次都**成功**（崩后重启自检显示已连上目标网）——判定/排序/关联全通，崩在关联过渡期
+2. respring 型崩溃**不生成 SpringBoard .ips**（采集器只有旧 WiFiFWTrap 固件陷阱报告），拿不到崩溃栈，证据路线走不通
+3. 已排除：对象生命周期（v5.3.9 CFRetain 保活+全路径加锁没用）、切换后的扫描打扰（v5.3.10 关联后 45s 全面静默没用）、SBWiFiManager 原生路径（joinNetwork iOS10 已被苹果删掉）
+4. 11-27 06:31 的 WiFiFWTrap 是博通固件 watchdog 陷阱（bug_type 209），与插件代码无关，不要混入诊断
+
+**定性**：在 SpringBoard 进程内直接调 MobileWiFi 的关联/扫描，过渡期一翻动就崩——这是 iOS 16 上这条路的本病，继续进程内加固已修了十几版无效，禁止再走。
+
+---
+
+## 四、定版的解决方案（v5.4.0，架构改造，未动工）
+
+**老总已拍板：决策逻辑留在插件，"执行连接"移出 SpringBoard 进程。**
+
+社区实证依据：开源工具 **wifiutil**（qpiu/wifiutil，MIT，十年生产验证；阿里云/掘金多篇机刷农场文章背书）就是这个架构——独立 root 进程持 `com.apple.wifi.manager-access` entitlement，直接链接 MobileWiFi 私有框架做扫描/关联，从不碰 SpringBoard。
+
+### 实施规格
+
+1. **新增 Theos TOOL 目标** `LiushWiFiHelper`：
+   - 源码 `Helper/main.m`（约 200 行，参考 wifiutil 的 src/UtilNetworksManager 写法）
+   - `LiushWiFiHelper_PRIVATE_FRAMEWORKS = MobileWiFi`（工具直接链接，不用 dlsym）
+   - entitlements：`com.apple.wifi.manager-access`（wifiutil 的 entitlements.xml 可抄，加 keychain-access-groups）
+   - 命令行接口建议：
+     - `liushwifihelper join <ssid>`：WiFiManagerClientCreate → 扫描（WiFiDeviceClientScanAsync）→ 按 SSID 找 WiFiNetworkRef（找不到则用 WiFiManagerClientCopyNetworks 已知网络兜底，自带已存凭据）→ WiFiDeviceClientAssociateAsync 等回调（超时 30s）→ 结果写文件 → 退出码 0/非0
+     - 结果文件路径：`/var/mobile/Library/Caches/com.liush.wifistrongest/helper_result.plist`（helper 与 SpringBoard 都可写，注意 rootless 下 /var/mobile 不加前缀）
+     - 输出：`code=<0成功>` + 关联到的 ssid
+2. **Engine.m 切换腿改造**：
+   - `liush_wifistrongest_associateToSSID:` 调用处改为：posix_spawn 拉起 `/var/jb/usr/bin/liushwifihelper join <ssid>`（rootless 路径前缀用 rootless.h 的宏解析；SpringBoard 里禁用 NSTask，必须 posix_spawn）
+   - 在引擎后台队列 waitpid 等退出（超时 35s），读结果文件定成败
+   - v5.3.10 的 45s 关联静默期**保留**（过渡期连"读当前网络"也别做，这是独立于崩不崩的铁律）
+3. **Makefile**：加 `TOOL_NAME = LiushWiFiHelper` + `tool.mk`，layout 放到 `/var/jb/usr/bin/`（rootless 由 THEOS_PACKAGE_SCHEME 自动处理，layout 路径写 `usr/bin/liushwifihelper`）
+4. **CI**：build.yml 不用大改（aggregate 会编 TOOL），验证一遍产物 deb 里含 /var/jb/usr/bin/liushwifihelper
+5. **版本** 5.4.0（control + Version.h 两处）
+
+### 验收标准（老总检验口径）
+
+- 弱信号触发切换 → **不再安全模式**
+- 运行日志出现「切换成功：xxx」
+- 连续多次切换稳定（至少 3 次）
+
+### 诊断价值
+
+若改为进程外关联**仍然** respring，则实锤崩因不在插件代码（博通固件/其他 tweak），届时停止修改插件，转向排查共存插件。
+
+---
+
+## 五、铁律（违反=事故）
+
+1. **未连接 WiFi 绝不扫描**（含手动扫描入口）——v5.3.1 已拦，别拆
+2. **MobileWiFi 私有 CF 回调一律借用+拷贝**，禁止 CFBridgingRelease（v5.3.3 血案）
+3. **历史构建全保留**（dist/ releases/ 与 GitHub Release），版本号只增不减
+4. **设置面板进程没有 wlan entitlement**，面板内禁止任何扫描/关联动作（v5.3.0 砍 GoodWiFi 的原因）
+5. 切网过渡期（关联后 ≥45s）内**一切 MobileWiFi 调用全停，连读都不读**
+6. 插件重绑成熟期 30 分钟+，成熟期内禁止反复重绑（对齐 6066 项目铁律）
+7. 修改只做被点名的，追加不覆盖；落地前查本文档与 git log 避免重复试错
+8. **禁止再尝试的已失败路线**：CFRetain 保活（5.3.9）、关联后静默期（5.3.10）、切网冷静期+空退避（5.3.4）——均为进程内方案，已证明压不住
+
+---
+
+## 六、版本演进史（供回溯）
+
+| 版本 | run# | 内容 |
+|---|---|---|
+| 5.2.8-22 | | 改事件驱动：跌破触发阈值才扫 |
+| 5.2.9-24 | | 分频段触发（2.4G -75 / 5G -72 两针确认），候选不分频段 5G 加分 |
+| 5.3.0-26 | | 砍 GoodWiFi 全部功能（WiFi 详情页扫描按钮崩） |
+| 5.3.1-28 | | 未连接一律不扫（含手动） |
+| 5.3.2-30 | | 日志降噪（固定文案去重） |
+| 5.3.3-32 | | ScanAsync 回调 CFBridgingRelease 过度释放修复（借用+拷贝） |
+| 5.3.4-34 | | 切网 30s 冷静期 + 空候选 60s 退避 |
+| 5.3.5~5.3.7 | | 崩溃日志复制按钮 / 全量摘要 / Filza→面板内分享 |
+| 5.3.8-44 | | 白名单语义纠正：准入门槛 → 优先加分 20 |
+| 5.3.9-46 | | 关联目标 CFRetain 保活 + _scanned 加锁（无效但保留，对象生命周期正确性仍必要） |
+| 5.3.10-47 | | 关联后 45s 全面静默期（无效但保留，防御纵深） |
+
+**当前装机版本：v5.3.10-47。**

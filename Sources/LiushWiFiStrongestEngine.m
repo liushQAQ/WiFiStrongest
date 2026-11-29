@@ -6,6 +6,15 @@
 #import "LiushWiFiStrongestPreferences.h"
 #import "LiushWiFiStrongestVersion.h"
 #import <objc/message.h>
+#import <errno.h>
+#import <fcntl.h>
+#import <signal.h>
+#import <spawn.h>
+#import <stdio.h>
+#import <sys/wait.h>
+#import <unistd.h>
+
+extern char **environ;
 
 // C 回调在本类实现之前就要引用自检方法，这里前置声明。
 @interface LiushWiFiStrongestEngine (LiushWiFiStrongestSelfCheck)
@@ -316,6 +325,72 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
     return NO;
 }
 
+// v5.4.0：切换执行移出 SpringBoard —— posix_spawn 拉起独立工具 liushwifihelper
+// （持 com.apple.wifi.manager-access，直接链接 MobileWiFi 做扫描+关联），
+// 本进程内不再调用任何关联 API。三次实证：SpringBoard 内关联，过渡期必崩；
+// wifiutil 十年生产验证的就是「独立进程持 entitlement 执行」这套架构。
+// 本方法跑在引擎自建串行队列上，阻塞 waitpid 不影响主线程节拍。
+- (BOOL)liush_wifistrongest_executeSwitchViaHelper:(NSString *)ssid {
+    NSString *binary = liush_wifistrongest_helperBinaryPath();
+    if (binary.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:binary]) {
+        [LiushWiFiStrongestLog liush_wifistrongest_log:@"切换中止：独立工具不存在（%@）", binary];
+        return NO;
+    }
+    // 先清旧结果，防止读到上一次切换留下的文件。
+    remove([liush_wifistrongest_helperResultPath() fileSystemRepresentation]);
+
+    const char *path = [binary fileSystemRepresentation];
+    const char *args[] = {path, "join", [ssid fileSystemRepresentation], NULL};
+    pid_t pid = -1;
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    // 输出丢弃到 /dev/null：结果只走结果文件，不污染 SpringBoard 日志。
+    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+    int rc = posix_spawn(&pid, path, &actions, NULL, (char *const *)args, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    if (rc != 0 || pid <= 0) {
+        [LiushWiFiStrongestLog liush_wifistrongest_log:@"切换中止：posix_spawn 失败 rc=%d", rc];
+        return NO;
+    }
+    [LiushWiFiStrongestLog liush_wifistrongest_log:
+        @"切换执行已移交独立工具（pid %d）：SpringBoard 内不再直接调关联 API", (int)pid];
+
+    // waitpid 轮询，35s 截止（helper 内部扫描 15s / 关联 30s 各有截止，这里是兜底）。
+    int status = 0;
+    BOOL exited = NO;
+    for (NSInteger waitedMs = 0; waitedMs < 35000; waitedMs += 200) {
+        pid_t result = waitpid(pid, &status, WNOHANG);
+        if (result == pid) { exited = YES; break; }
+        if (result < 0 && errno == ECHILD) { exited = YES; break; }
+        usleep(200 * 1000);
+    }
+    if (!exited) {
+        kill(pid, SIGKILL);
+        waitpid(pid, &status, 0);
+        [LiushWiFiStrongestLog liush_wifistrongest_log:@"独立工具 35s 未退出，已强制结束（结果按失败处理）"];
+        return NO;
+    }
+    int exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    [LiushWiFiStrongestLog liush_wifistrongest_verbose:@"独立工具退出码 %d，读取结果文件", exitCode];
+
+    // 业务成败以结果文件为准（helper 的业务 code 在文件里，退出码只做参考）。
+    NSDictionary *result = [NSDictionary dictionaryWithContentsOfFile:liush_wifistrongest_helperResultPath()];
+    NSInteger helperCode = [result[@"code"] isKindOfClass:[NSNumber class]] ? [result[@"code"] integerValue] : -999;
+    NSString *helperSSID = result[@"ssid"];
+    BOOL ok = (helperCode == 0)
+        && [helperSSID isKindOfClass:[NSString class]]
+        && [helperSSID isEqualToString:ssid];
+    if (ok) {
+        [LiushWiFiStrongestLog liush_wifistrongest_log:
+            @"独立工具回报：关联 %@ 成功（%@）", ssid, result[@"detail"] ?: @""];
+    } else {
+        [LiushWiFiStrongestLog liush_wifistrongest_log:
+            @"独立工具回报：关联 %@ 失败 code=%ld（%@）", ssid, (long)helperCode, result[@"detail"] ?: @"无结果文件"];
+    }
+    return ok;
+}
+
 - (void)liush_wifistrongest_evaluateForced:(BOOL)forced {
     LiushWiFiStrongestConfig *config = [LiushWiFiStrongestConfig liush_wifistrongest_shared];
     if (![config liush_wifistrongest_isEnabled]) {
@@ -517,8 +592,10 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
     @try {
         // v5.3.10：关联下发即进入 45 秒全面静默——下一拍（5 秒后）绝不允许
         // readCurrentSSID/扫描摸到过渡期的 MobileWiFi（15:32/17:12 两次 respring 实证）。
+        // v5.4.0 保留（铁律 5：切网过渡期连读都不读，独立于执行在哪边）。
         self.associationGraceUntil = [NSDate dateWithTimeIntervalSinceNow:45.0];
-        joined = [wifi liush_wifistrongest_associateToSSID:targetSSID];
+        // v5.4.0：执行连接移出 SpringBoard——posix_spawn 独立工具，本进程不再碰关联 API。
+        joined = [self liush_wifistrongest_executeSwitchViaHelper:targetSSID];
     } @catch (NSException *exception) {
         [LiushWiFiStrongestLog liush_wifistrongest_log:@"切换阶段异常：%@", exception];
     }

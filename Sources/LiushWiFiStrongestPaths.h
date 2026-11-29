@@ -36,3 +36,18 @@ static inline NSString *liush_wifistrongest_snapshotPath(void) {
     return path;
 #endif
 }
+
+// v5.4.0：进程外执行工具。二进制装在 jailbreak 安装前缀下（rootless=/var/jb），
+// 引擎经 posix_spawn 拉起；结果文件与快照同目录（真实用户目录，两端不加前缀）。
+static inline NSString *liush_wifistrongest_helperBinaryPath(void) {
+    return liush_wifistrongest_resourcePath(@"/usr/bin/liushwifihelper");
+}
+
+static inline NSString *liush_wifistrongest_helperResultPath(void) {
+    NSString *path = @"/var/mobile/Library/Caches/com.liush.wifistrongest/helper_result.plist";
+#ifdef THEOS_PACKAGE_SCHEME_ROOTHIDE
+    return jbroot(path);
+#else
+    return path;
+#endif
+}
