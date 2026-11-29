@@ -93,7 +93,7 @@ NSString *LiushWiFiStrongestCollectCrashReports(void) {
         // v5.3.6：全文优先挑最相关的——SpringBoard / WiFiFWTrap（安全模式与 WiFi 事故主角），
         // 一份都没有才退回时间最新的那份。
         NSDictionary *fullFile = nil;
-        for (NSString *f in files) {
+        for (NSDictionary *f in files) {
             NSString *name = f[@"name"];
             if ([name hasPrefix:@"SpringBoard"] || [name hasPrefix:@"WiFiFWTrap"]) { fullFile = f; break; }
         }
