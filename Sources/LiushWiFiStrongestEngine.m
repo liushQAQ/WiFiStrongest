@@ -81,6 +81,7 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDate *> *cooldowns;
 @property (nonatomic, strong) NSDate *lastEvaluation;
 @property (nonatomic, strong) NSDate *lastSwitch;
+@property (nonatomic, strong) NSDate *associationGraceUntil;  // v5.3.10：关联后过渡期保护
 @property (nonatomic, assign) BOOL busy;
 @property (nonatomic, assign) BOOL running;
 @property (nonatomic, assign) BOOL pendingForced;
@@ -243,6 +244,13 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
         [self liush_wifistrongest_note:@"节拍暂停：锁屏中（可关掉「锁屏时不扫描」）"];
         return;
     }
+    // v5.3.10：关联后 45 秒是崩溃高危窗口（15:32 / 17:12 两次实证：切换下发后
+    // 下一拍去读当前网络就 respring）。期间一切 MobileWiFi 调用全停，连「读当前
+    // 网络」都不做，只写日志等安定。
+    if (self.associationGraceUntil && [self.associationGraceUntil timeIntervalSinceNow] > 0) {
+        [self liush_wifistrongest_note:@"关联过渡期保护中（45 秒），暂停一切 WiFi 读取与判定"];
+        return;
+    }
     self.tickCount += 1;
     if (self.tickCount % 60 == 0) {
         LiushWiFiStrongestMobileWiFi *wifi = [LiushWiFiStrongestMobileWiFi liush_wifistrongest_shared];
@@ -323,6 +331,11 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
     }
 
     LiushWiFiStrongestMobileWiFi *wifi = [LiushWiFiStrongestMobileWiFi liush_wifistrongest_shared];
+    // v5.3.10：过渡期保护对手动扫描同样生效——关联刚下发就摸 MobileWiFi 是崩溃窗口。
+    if (self.associationGraceUntil && [self.associationGraceUntil timeIntervalSinceNow] > 0) {
+        [self liush_wifistrongest_note:@"关联过渡期保护中（45 秒），手动扫描已顺延到保护结束"];
+        return;
+    }
     NSString *currentSSID = nil;
     NSInteger currentRSSI = 0;
     NSInteger currentChannel = 0;
@@ -502,6 +515,9 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
         (long)[best[@"rssi"] integerValue], improvement];
     BOOL joined = NO;
     @try {
+        // v5.3.10：关联下发即进入 45 秒全面静默——下一拍（5 秒后）绝不允许
+        // readCurrentSSID/扫描摸到过渡期的 MobileWiFi（15:32/17:12 两次 respring 实证）。
+        self.associationGraceUntil = [NSDate dateWithTimeIntervalSinceNow:45.0];
         joined = [wifi liush_wifistrongest_associateToSSID:targetSSID];
     } @catch (NSException *exception) {
         [LiushWiFiStrongestLog liush_wifistrongest_log:@"切换阶段异常：%@", exception];
