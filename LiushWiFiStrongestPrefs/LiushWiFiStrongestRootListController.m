@@ -42,6 +42,7 @@
         [self liush_wifistrongest_addButton:@"查看运行日志" action:@selector(liush_wifistrongest_showLog:) to:items];
         [self liush_wifistrongest_addButton:@"复制日志（发 AI 排障）" action:@selector(liush_wifistrongest_copyLog:) to:items];
         [self liush_wifistrongest_addButton:@"复制崩溃日志（查安全模式）" action:@selector(liush_wifistrongest_copyCrashReport:) to:items];
+        [self liush_wifistrongest_addButton:@"打开崩溃目录（Filza）" action:@selector(liush_wifistrongest_openCrashDir:) to:items];
         [self liush_wifistrongest_addButton:@"清空日志" action:@selector(liush_wifistrongest_clearLog:) to:items];
         [items addObject:[PSSpecifier preferenceSpecifierNamed:@"关于" target:self
                      set:nil get:nil detail:nil cell:PSGroupCell edit:nil]];
@@ -169,13 +170,20 @@
         dispatch_async(dispatch_get_main_queue(), ^{
             [UIPasteboard generalPasteboard].string = finalText;
             UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"已复制崩溃日志"
-                message:[NSString stringWithFormat:@"近 7 天摘要 + 最新一份全文已复制（%lu 字符），直接粘贴发给 AI。安全模式排障就靠它。",
+                message:[NSString stringWithFormat:@"全量摘要 + SpringBoard/WiFi 优先全文已复制（%lu 字符），直接粘贴发给 AI。安全模式排障就靠它。",
                     (unsigned long)finalText.length]
                 preferredStyle:UIAlertControllerStyleAlert];
             [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
             [self presentViewController:alert animated:YES completion:nil];
         });
     });
+}
+
+- (void)liush_wifistrongest_openCrashDir:(id)sender {
+    // Filza 直开崩溃目录，想分享哪份点哪份；未装 Filza 落回提示。
+    NSURL *url = [NSURL URLWithString:
+        [NSString stringWithFormat:@"filza://view?path=%@", LiushWiFiStrongestCrashDirPath()]];
+    [self liush_wifistrongest_openURL:url fallback:nil];
 }
 
 - (void)liush_wifistrongest_clearLog:(id)sender {

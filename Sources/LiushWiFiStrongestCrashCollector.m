@@ -75,35 +75,34 @@ NSString *LiushWiFiStrongestCollectCrashReports(void) {
             }
         }
         if (files.count == 0) return @"";
-        // 按修改时间倒序，只留近 7 天最多 10 份。
+        // 按修改时间倒序；v5.3.6 摘要改为全量，不再限 7 天/10 份。
         [files sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
             return [b[@"mtime"] compare:a[@"mtime"]];
         }];
-        NSDate *weekAgo = [NSDate dateWithTimeIntervalSinceNow:-7 * 24 * 3600];
-        NSMutableArray<NSDictionary *> *recent = [NSMutableArray array];
-        for (NSDictionary *f in files) {
-            if ([f[@"mtime"] compare:weekAgo] == NSOrderedAscending) break;
-            [recent addObject:f];
-            if (recent.count >= 10) break;
-        }
-        if (recent.count == 0) return @"";
 
         NSMutableString *out = [NSMutableString string];
-        [out appendFormat:@"找到 %lu 份 .ips（全部）/ 近 7 天 %lu 份，路径：/var/mobile/Library/Logs/CrashReporter\n\n",
-            (unsigned long)files.count, (unsigned long)recent.count];
-        for (NSUInteger i = 0; i < recent.count; i++) {
-            NSDictionary *f = recent[i];
+        [out appendFormat:@"找到 %lu 份 .ips（全量摘要），路径：%@\n\n",
+            (unsigned long)files.count, LiushWiFiStrongestCrashDirPath()];
+        for (NSUInteger i = 0; i < files.count; i++) {
+            NSDictionary *f = files[i];
             NSString *raw = [NSString stringWithContentsOfFile:f[@"path"]
                                                       encoding:NSUTF8StringEncoding error:NULL];
             [out appendFormat:@"―――― [%lu] %@ ――――\n%@\n",
                 (unsigned long)(i + 1), f[@"name"], liush_wifistrongest_crashSummary(raw)];
         }
-        // 最新一份带全文（截 80KB，够定位又不撑爆剪贴板）。
-        NSString *newest = [NSString stringWithContentsOfFile:recent.firstObject[@"path"]
-                                                     encoding:NSUTF8StringEncoding error:NULL];
-        if (newest.length > 80000) newest = [newest substringToIndex:80000];
-        [out appendFormat:@"\n===== 最新一份全文：%@ =====\n%@",
-            recent.firstObject[@"name"], newest ?: @"（读取失败）"];
+        // v5.3.6：全文优先挑最相关的——SpringBoard / WiFiFWTrap（安全模式与 WiFi 事故主角），
+        // 一份都没有才退回时间最新的那份。
+        NSDictionary *fullFile = nil;
+        for (NSString *f in files) {
+            NSString *name = f[@"name"];
+            if ([name hasPrefix:@"SpringBoard"] || [name hasPrefix:@"WiFiFWTrap"]) { fullFile = f; break; }
+        }
+        if (!fullFile) fullFile = files.firstObject;
+        NSString *full = [NSString stringWithContentsOfFile:fullFile[@"path"]
+                                                   encoding:NSUTF8StringEncoding error:NULL];
+        if (full.length > 120000) full = [full substringToIndex:120000];
+        [out appendFormat:@"\n===== 重点全文（SpringBoard/WiFi 优先）：%@ =====\n%@",
+            fullFile[@"name"], full ?: @"（读取失败）"];
         return out;
     }
 }

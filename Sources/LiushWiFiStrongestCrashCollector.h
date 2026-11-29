@@ -10,5 +10,10 @@ static inline NSString *liush_wifistrongest_crashReportOutputPath(void) {
     return @"/var/mobile/Library/Caches/com.liush.wifistrongest/crash_report.txt";
 }
 
-// 返回汇总文本（近 7 天最多 10 份摘要 + 最新一份全文）；目录读不到/无文件返回空串。
+// 崩溃日志目录（Filza 直开用）。
+static inline NSString *LiushWiFiStrongestCrashDirPath(void) {
+    return @"/var/mobile/Library/Logs/CrashReporter";
+}
+
+// 返回汇总文本（v5.3.6：全量摘要 + 优先 SpringBoard/WiFiFW 相关一份全文）；无文件返回空串。
 NSString *LiushWiFiStrongestCollectCrashReports(void);
