@@ -76,6 +76,10 @@ static void liush_wifistrongest_selfCheckCallback(CFNotificationCenterRef center
 @property (nonatomic, assign) BOOL pendingForced;
 @property (nonatomic, assign) NSInteger tickCount;
 @property (nonatomic, assign) NSInteger lastScanCount;
+// v5.3.4：切网过渡期与空扫描退避状态。
+@property (nonatomic, copy) NSString *lastNetworkSSID;
+@property (nonatomic, strong) NSDate *lastNetworkChangeAt;
+@property (nonatomic, strong) NSDate *lastEmptyScanAt;
 // 5G 连续低于触发阈值的针数：5G 读数抖得凶，连续 2 针都低才真扫。
 @property (nonatomic, assign) NSInteger lowStreak5G;
 // 未连接且开了自动连时已尝试的次数：最多 3 次，用完等下次解锁重置。
@@ -299,6 +303,14 @@ static void liush_wifistrongest_selfCheckCallback(CFNotificationCenterRef center
                                                        rssi:&currentRSSI
                                                     channel:&currentChannel];
 
+    // v5.3.4：识别切网过渡。SSID 变了（含断开<->空）说明系统正在切网/关联，
+    // 这期间调扫描 API 与崩溃强相关（11-29 08:31 崩溃窗口实证），记录变更时间。
+    NSString *identity = currentSSID ?: @"";
+    if (![self.lastNetworkSSID isEqualToString:identity]) {
+        self.lastNetworkChangeAt = [NSDate date];
+        self.lastNetworkSSID = identity;
+    }
+
     NSInteger minGap = MAX((NSInteger)5, [config liush_wifistrongest_integerForKey:@"scanInterval"
                                                                      defaultValue:10]);
     NSInteger triggerThreshold = [config liush_wifistrongest_integerForKey:@"forceThreshold"
@@ -322,6 +334,12 @@ static void liush_wifistrongest_selfCheckCallback(CFNotificationCenterRef center
         return;
     }
     self.unconnectedAttempts = 0;  // 连上了就恢复额度
+    // v5.3.4 铁闸：切网后 30 秒冷静期，无论自动/手动一律不扫，让系统把关联做完。
+    if (self.lastNetworkChangeAt &&
+        -[self.lastNetworkChangeAt timeIntervalSinceNow] < 30.0) {
+        [self liush_wifistrongest_note:@"刚发生切网/连断变化，30 秒冷静期内不扫描（等系统安定，防崩）"];
+        return;
+    }
     // 触发阈值按当前连接网络的频段取；5G 读数抖，连续 2 针都低于才真扫。
     BOOL is5G = connected && currentChannel > 14;
     NSInteger trigger = is5G ? trigger5G : triggerThreshold;
@@ -353,6 +371,12 @@ static void liush_wifistrongest_selfCheckCallback(CFNotificationCenterRef center
         // 防抖：两次扫描至少隔 minGap 秒，防止信号在阈值边缘抖动时连环扫描。
         if (self.lastEvaluation &&
             -[self.lastEvaluation timeIntervalSinceNow] < (NSTimeInterval)minGap) {
+            return;
+        }
+        // v5.3.4：上一轮扫完一个候选都没有，60 秒内别再锤（防连环扫描，省电+降崩风险）。
+        if (self.lastEmptyScanAt &&
+            -[self.lastEmptyScanAt timeIntervalSinceNow] < 60.0) {
+            [self liush_wifistrongest_note:@"上一轮扫描没有可切换的候选，60 秒后再试"];
             return;
         }
         // 未连接自动连：每轮解锁最多 3 次，防无限扫。
@@ -427,12 +451,14 @@ static void liush_wifistrongest_selfCheckCallback(CFNotificationCenterRef center
     }
 
     if (!best) {
+        self.lastEmptyScanAt = [NSDate date];  // v5.3.4：空手而归，60 秒退避
         [self liush_wifistrongest_note:[NSString stringWithFormat:
             @"判定跳过：没有可切换的候选（可见 %lu 个，%lu 个被同 SSID/白名单/冷却过滤掉）",
             (unsigned long)networks.count,
             (unsigned long)MAX((NSInteger)0, (NSInteger)networks.count - (connected ? 1 : 0))]];
         return;
     }
+    self.lastEmptyScanAt = nil;  // 有候选了，解除退避
     double improvement = bestScore - currentScore;
     if (improvement < (double)minDelta) {
         [self liush_wifistrongest_note:[NSString stringWithFormat:
