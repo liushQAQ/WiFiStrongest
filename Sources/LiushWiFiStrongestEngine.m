@@ -451,6 +451,8 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
     NSInteger prefer5GBonus = [config liush_wifistrongest_integerForKey:@"prefer5GMaxDiff" defaultValue:15];
     NSInteger minDelta = [config liush_wifistrongest_integerForKey:@"minDelta" defaultValue:3];
     NSArray<NSString *> *whitelist = [config liush_wifistrongest_whitelist];
+    // v5.3.8：白名单=优先选择不是准入门槛，列表内的候选额外加分压过非白名单。
+    double whitelistBonus = (double)[config liush_wifistrongest_integerForKey:@"whitelistBonus" defaultValue:20];
 
     double currentScore = connected
         ? liush_wifistrongest_quality(currentRSSI)
@@ -463,14 +465,14 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
         NSString *candidateSSID = network[@"ssid"];
         if (candidateSSID.length == 0) continue;
         if (connected && [candidateSSID isEqualToString:currentSSID]) continue;
-        if (whitelist.count > 0 && ![whitelist containsObject:candidateSSID]) continue;
         if ([self liush_wifistrongest_cooldownActiveFor:candidateSSID]) continue;
         NSInteger candidateRSSI = [network[@"rssi"] integerValue];
         if (candidateRSSI >= 0 || candidateRSSI <= -100) continue;
         // 只切到信号高于目标阈值的网络；弱于目标阈值的直接不考虑。
         if (candidateRSSI < targetThreshold) continue;
         double score = liush_wifistrongest_quality(candidateRSSI)
-            + ((prefer5G && [network[@"is5g"] boolValue]) ? prefer5GBonus * 0.5 : 0.0);
+            + ((prefer5G && [network[@"is5g"] boolValue]) ? prefer5GBonus * 0.5 : 0.0)
+            + (whitelist.count > 0 && [whitelist containsObject:candidateSSID] ? whitelistBonus : 0.0);
         if (score > bestScore) {
             bestScore = score;
             best = network;
@@ -480,7 +482,7 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
     if (!best) {
         self.lastEmptyScanAt = [NSDate date];  // v5.3.4：空手而归，60 秒退避
         [self liush_wifistrongest_note:[NSString stringWithFormat:
-            @"判定跳过：没有可切换的候选（可见 %lu 个，%lu 个被同 SSID/白名单/冷却过滤掉）",
+            @"判定跳过：没有可切换的候选（可见 %lu 个，被同 SSID/冷却过滤 %lu 个，其余低于目标阈值）",
             (unsigned long)networks.count,
             (unsigned long)MAX((NSInteger)0, (NSInteger)networks.count - (connected ? 1 : 0))]];
         return;

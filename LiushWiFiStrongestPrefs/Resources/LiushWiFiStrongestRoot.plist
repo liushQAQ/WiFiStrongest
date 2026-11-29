@@ -118,13 +118,29 @@
 			<key>defaults</key>
 			<string>com.liush.wifistrongest</string>
 			<key>footerText</key>
-			<string>扫描后只把信号高于这个值的网络当候选，默认 -70（约 2~3 格）。比它弱的即使比当前强也不切——避免从一个弱网跳到另一个弱网。必须高于触发阈值。</string>
+			<string>扫描后只把信号高于这个值的网络当候选，默认 -70（约 2~3 格）。比它弱的即使比当前强也不切——避免从一个弱网跳到另一个弱网。必须高于触发阈值。白名单是加分项不是门槛，列表外的网同样能被选中。</string>
 			<key>key</key>
 			<string>intervalThreshold</string>
 			<key>keyboard</key>
 			<string>NumbersAndPunctuation</string>
 			<key>label</key>
 			<string>切换目标阈值（dBm）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>default</key>
+			<string>20</string>
+			<key>defaults</key>
+			<string>com.liush.wifistrongest</string>
+			<key>footerText</key>
+			<string>白名单是优先级加分不是准入门槛：任何已保存密码的网络只要高于目标阈值都可被选中；白名单里的网络在评分时额外加这么多分，同分情况下优先选它们。默认 20 分（信号分满分 100）。</string>
+			<key>key</key>
+			<string>whitelistBonus</string>
+			<key>keyboard</key>
+			<string>NumbersAndPunctuation</string>
+			<key>label</key>
+			<string>白名单加分数</string>
 		</dict>
 		<dict>
 			<key>cell</key>
