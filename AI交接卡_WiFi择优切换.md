@@ -1,6 +1,6 @@
 # AI 交接卡 · WiFi 择优切换插件（com.liush.wifistrongest）
 
-> 交接时间：2026-11-29 19:00 · 交接人：WorkBuddy · 状态更新：2026-11-30 09:00 **v5.4.2-52 已装机健康**（08:26 首次真触发全链正确零崩溃）→ **v5.4.3-53 同名兜底档已定版落地**（老总拍板；引擎判定+helper 指定 BSSID 关联+面板；详见「需求定版第 6 条 + 实施记录 14」）；运维侧 mcpcli 节点发现根治（Tailscale 1.104.6 `os`→`OS` 字段变更）
+> 交接时间：2026-11-29 19:00 · 交接人：WorkBuddy · 状态更新：2026-11-30 09:00 **v5.4.2-52 已装机健康**（08:26 首次真触发全链正确零崩溃）→ **v5.4.3-55 同名兜底档已定版并发布**（老总拍板；引擎判定+helper 指定 BSSID 关联+面板；run#54 链接失败→dlsym 根修→run#55 绿，双 asset 就绪待装机；详见「需求定版第 6 条 + 实施记录 14」）；运维侧 mcpcli 节点发现根治（Tailscale 1.104.6 `os`→`OS` 字段变更）
 > 接手者读完本文即可开工，禁止脱离本文瞎改。
 
 ---
@@ -122,7 +122,8 @@ Dopamine/ElleKit rootless 越狱插件，替代闭源 StrongerFi，**跨 SSID �
 14. **2026-11-30 v5.4.3 同名兜底定版落地（老总拍板「可以。加」）**：
     - **背景**：装机 v5.4.2 后 08:26 首次真触发（liush 2.4G -77 跌破 -75 → ScanAsync → 8 网络全被同 SSID 过滤/低于目标 → 正确跳过，零崩溃）——暴露真痛点：**四台桥接路由器同名，iOS 漫游赖在差 AP 不走**。老总问「四路由器同名不算吗」→ 定版同名兜底档（需求定版第 6 条）。
     - **改动**：① MobileWiFi.m `scanNetworks` 字典补 `bssid` 键；② Engine 新增 `meshRescueCandidate`（四重防蹦判定）+ `!best` 分支兜底执行路径（跨 SSID 主路径零改动）+ `sameMeshLowSince/lastMeshRescueAt` 状态（SSID 变化/信号回升/needScan 不成立三处清零）；③ `executeSwitchViaHelper:bssid:` 第 4 参传 BSSID；④ Helper `join <ssid> [bssid]` 两轮匹配（SSID+BSSID 精确 → 退回仅 SSID → 已存网络兜底），extern 补 `WiFiNetworkGetBSSID`；⑤ 面板新增「同名兜底」组（开关/深水线/观察期/最小改善）。
-    - **CI/发版**：run#53 = push 自动触发（build.yml on:push，禁手动 dispatch 铁律 12 同款）；版本 5.4.3，build 号 53。
+    - **CI/发版**：run#54（854ca1f）**链接失败**——`WiFiNetworkGetBSSID` 不在 theos SDK 的 MobileWiFi.tbd（同 `CopyAvailableNetworks` 先例，直链必炸），helper 改 **dlsym 运行时解析**（引擎侧同配方；符号缺失时 findNetwork 自动降级仅 SSID 匹配，与引擎「bssid 空串跳过兜底」语义闭环）；run#55（5488491）绿，**Release v5.4.3-55 双 asset**：rootless 原版 + roothide 直装版（convert_roothide.py 转换补传，产物验收 PASS：helper thin arm64 + dlsym 无直链 undefined、tweak fat、dylib 含 meshRescueCandidate/新参数键、面板 plist 含 4 新键）。**新铁律候选：helper 侧加新 MobileWiFi 直链符号前必查 tbd 清单，没有就 dlsym。**
+    - **验证状态**：本机语法级自检过（调用点一致、括号平衡、plist 合法）；**helper 指定 BSSID 关联未真机验证**——待真实触发（跌深水线 + 同名有优 AP）或老总手动弱信号场景。
     - **验证状态**：本机语法级自检过（调用点一致、括号平衡、plist 合法）；**helper 指定 BSSID 关联未真机验证**——待真实触发（跌深水线 + 同名有优 AP）或老总手动弱信号场景。
     - **运维侧根治（同日）**：手机换节点反复失联的总根因 = Tailscale 客户端升 1.104.6 后 `status --json` 字段 `os`→`OS`（大写），mcpcli 发现全落空；已修三层（OS/os 双兼容 + 候选队列在线优先逐个 4s 试连故障转移 + 记住最后可用节点 `_mcp_last_base.txt`），冷启动 9.5s 自动挂上 liush14pm-8；守护 pid 27508 持续只读收证。
 
@@ -164,6 +165,6 @@ Dopamine/ElleKit rootless 越狱插件，替代闭源 StrongerFi，**跨 SSID �
 | 5.4.0-48/49 | run#48 = 46256237282 / run#49 = 46257217820 | 架构改造：切换执行移出 SpringBoard，独立工具 liushwifihelper（TOOL+entitlements+posix_spawn+结果文件）；-49 补 after-stage 显式 ldid 签 entitlements（run#48 实测多架构产物零签名） |
 | 5.4.1-51 | run#51 = 46259781131 | helper runloop 预热 2.5s（首测 .ips：GetDevice 读未就绪字典 SIGBUS）；真机装机成功、引擎健康、SpringBoard 零崩溃；三连测仍崩同栈 → 头号嫌疑 mobile uid，root 上下文实测进行中 |
 | 5.4.2-52 | run#52 = 46285174792 | helper 根修双因定稿：GetDevice→CopyDevices 0.5s 轮询 15s 截止（竞态 SIGBUS 根修，wifiutil 配方；root 探针 .ips 225317 同栈崩推翻 uid 嫌疑）+ helper 纯 arm64 弃 arm64e slice（.ips 230030 PAC failure）；已验收、双包上传手机缓存待装 |
-| 5.4.3-53 | run#53（push 自动） | 同名兜底档（老总拍板）：引擎 meshRescueCandidate 四重防蹦判定 + helper `join <ssid> [bssid]` 指定 BSSID 关联 + 扫描字典补 bssid + 面板「同名兜底」组；v5.4.2 已装机（06:38 引擎日志实锤），08:26 首次真触发全链正确零崩溃 |
+| 5.4.3-55 | run#54 失败 / run#55 = 46331821846 | 同名兜底档（老总拍板）：引擎 meshRescueCandidate 四重防蹦判定 + helper `join <ssid> [bssid]` 指定 BSSID 关联（BSSID 符号 dlsym，tbd 无此符号）+ 扫描字典补 bssid + 面板「同名兜底」组；v5.4.2 已装机（06:38 引擎日志实锤），08:26 首次真触发全链正确零崩溃 |
 
-**当前装机版本：v5.4.2-52（2026-11-30 06:38 装机，引擎日志自检实锤）；v5.4.3-53 待装机。最新发布：GitHub Release v5.4.3-53。**
+**当前装机版本：v5.4.2-52（2026-11-30 06:38 装机，引擎日志自检实锤）；v5.4.3-55 双 asset 就绪待装机。最新发布：GitHub Release v5.4.3-55。**
