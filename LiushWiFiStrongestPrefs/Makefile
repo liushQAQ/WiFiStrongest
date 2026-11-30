@@ -6,7 +6,8 @@ BUNDLE_NAME = LiushWiFiStrongestPrefs
 LiushWiFiStrongestPrefs_FILES = $(wildcard *.m) \
 	../Sources/LiushWiFiStrongestConfig.m \
 	../Sources/LiushWiFiStrongestLog.m \
-	../Sources/LiushWiFiStrongestCrashCollector.m
+	../Sources/LiushWiFiStrongestCrashCollector.m \
+	../Sources/LiushWiFiStrongestNetDiag.m
 LiushWiFiStrongestPrefs_CFLAGS = -fobjc-arc -I../Sources
 LiushWiFiStrongestPrefs_FRAMEWORKS = UIKit Foundation CoreFoundation
 LiushWiFiStrongestPrefs_PRIVATE_FRAMEWORKS = Preferences
