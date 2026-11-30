@@ -8,7 +8,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>插件在 SpringBoard 内运行，按信号强度在不同 WiFi（不同 SSID）之间切换；同一个 WiFi 名下的多个路由器之间怎么漫游，仍由 iOS 自己处理。所有开关改完立即生效，不需要注销。</string>
+			<string>插件在 SpringBoard 内运行，按信号强度在不同 WiFi（不同 SSID）之间切换；同一个 WiFi 名下的多个路由器之间默认仍由 iOS 自己漫游，仅同名兜底开启且信号长期深陷时才强制切到同名里最好的那台（见下方「同名兜底」）。所有开关改完立即生效，不需要注销。</string>
 			<key>label</key>
 			<string>基本设置</string>
 		</dict>
@@ -157,6 +157,76 @@
 			<string>NumbersAndPunctuation</string>
 			<key>label</key>
 			<string>最小切换差值（%）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>同名兜底（v5.4.3 新增，2026-11-30 定版）：四台有线桥接路由器同名组网时，iOS 原生漫游会赖在信号差的 AP 上不走。开启后，只有当跨 SSID 没有候选、当前信号跌破深水线并持续满观察期、且同名里确实有显著更优（好至少 8dB）的 AP 时，才强制切到那台 AP（指定 BSSID 关联，会断网重连几秒）。每次兜底后冷却 10 分钟，防止多台 AP 之间来回蹦；iOS 自己漫游好转则永远不打扰。</string>
+			<key>label</key>
+			<string>同名兜底</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.liush.wifistrongest</string>
+			<key>footerText</key>
+			<string>关掉 = 完全回到 v5.4.2 行为：同名多 AP 之间永远交给 iOS 自己漫游。</string>
+			<key>key</key>
+			<string>sameMeshRescueEnabled</string>
+			<key>label</key>
+			<string>启用同名兜底</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>default</key>
+			<string>-78</string>
+			<key>defaults</key>
+			<string>com.liush.wifistrongest</string>
+			<key>footerText</key>
+			<string>深水线：信号差到这个程度才考虑兜底（默认 -78，比扫描触发阈值更深）。它必须低于对应频段的触发阈值，否则兜底永远不会等到观察期。</string>
+			<key>key</key>
+			<string>sameMeshRescueRSSI</string>
+			<key>keyboard</key>
+			<string>NumbersAndPunctuation</string>
+			<key>label</key>
+			<string>兜底深水线（dBm）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>default</key>
+			<string>30</string>
+			<key>defaults</key>
+			<string>com.liush.wifistrongest</string>
+			<key>footerText</key>
+			<string>持续观察期：信号必须一直低于深水线这么久才动手（默认 30 秒，期间 iOS 自己漫游好转就作罢）。实际触发受扫描退避影响，典型在跌破后 30~60 秒。</string>
+			<key>key</key>
+			<string>sameMeshRescueHold</string>
+			<key>keyboard</key>
+			<string>NumbersAndPunctuation</string>
+			<key>label</key>
+			<string>持续观察（秒）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>default</key>
+			<string>8</string>
+			<key>defaults</key>
+			<string>com.liush.wifistrongest</string>
+			<key>footerText</key>
+			<string>值得切的标准：同名里必须有信号好这么多 dB 的 AP（默认 8dB，约一个格以上）。防止在 -77 和 -75 之类的近邻 AP 之间反复蹦。</string>
+			<key>key</key>
+			<string>sameMeshRescueMinImprove</string>
+			<key>keyboard</key>
+			<string>NumbersAndPunctuation</string>
+			<key>label</key>
+			<string>最小改善（dB）</string>
 		</dict>
 		<dict>
 			<key>cell</key>

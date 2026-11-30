@@ -9,9 +9,10 @@
 //   独立进程 + com.apple.wifi.manager-access entitlement + 直接链接 MobileWiFi。
 //
 // 用法：
-//   liushwifihelper join <ssid>
-// 行为：扫描 → 按 SSID 找网络（找不到退回已存网络列表，自带凭据）→ 关联
-//       → 把业务结果写入结果文件 → 以退出码 0（成功）/ 非 0（失败）退出。
+//   liushwifihelper join <ssid> [bssid]
+// 行为：扫描 → 按 SSID 找网络（指定 BSSID 时先精确匹配同名 AP，找不到退回
+//       已存网络列表，自带凭据）→ 关联 → 把业务结果写入结果文件 →
+//       以退出码 0（成功）/ 非 0（失败）退出。
 // 超时全部内置（扫描 15s / 关联 30s），父进程（引擎）另有 35s waitpid 兜底。
 
 #import <Foundation/Foundation.h>
@@ -46,6 +47,7 @@ extern void WiFiDeviceClientAssociateAsync(__liush_device_ref device,
                                            __liush_network_ref network,
                                            void (^callback)(int result));
 extern CFStringRef WiFiNetworkGetSSID(__liush_network_ref network);
+extern CFStringRef WiFiNetworkGetBSSID(__liush_network_ref network);
 extern int WiFiNetworkGetRSSI(__liush_network_ref network);
 
 // ---- 结果文件 ----
@@ -99,17 +101,30 @@ static void liush_helper_scanCallback(__liush_device_ref device, CFArrayRef resu
     g_scanDone = 1;
 }
 
-// 在扫描结果数组里按 SSID 找网络；命中则 CFRetain 出来独享（关联期间系统持续持有指针，
+// 在扫描结果数组里找目标网络；命中则 CFRetain 出来独享（关联期间系统持续持有指针，
 // 对象绝不能在关联完成前被释放——v5.3.9 保活结论：无效于崩溃但对生命周期正确）。
-static __liush_network_ref liush_helper_findNetwork(NSArray *list, CFStringRef want, NSInteger *outRSSI) {
-    for (id item in list) {
-        __liush_network_ref network = (__bridge __liush_network_ref)item;
-        CFStringRef name = WiFiNetworkGetSSID(network);
-        if (!name || CFGetTypeID(name) != CFStringGetTypeID()) continue;
-        if (CFStringCompare(name, want, 0) != 0) continue;
-        CFRetain(network);
-        if (outRSSI) *outRSSI = WiFiNetworkGetRSSI(network);
-        return network;
+// v5.4.3：wantBSSID 非空时两轮匹配——先 SSID+BSSID 精确（同名兜底指定 AP），
+// 精确不中再退回仅按 SSID（等价系统自选）。借用规则同引擎侧（Get 系返回值不释放）。
+static __liush_network_ref liush_helper_findNetwork(NSArray *list, CFStringRef want,
+                                                    NSString *wantBSSID, NSInteger *outRSSI) {
+    for (int pass = 0; pass < 2; pass++) {
+        BOOL matchBSSID = (pass == 0) && wantBSSID.length > 0;
+        if (pass == 0 && wantBSSID.length == 0) continue;  // 未指定 BSSID：只走第二轮
+        for (id item in list) {
+            __liush_network_ref network = (__bridge __liush_network_ref)item;
+            CFStringRef name = WiFiNetworkGetSSID(network);
+            if (!name || CFGetTypeID(name) != CFStringGetTypeID()) continue;
+            if (CFStringCompare(name, want, 0) != 0) continue;
+            if (matchBSSID) {
+                CFStringRef raw = WiFiNetworkGetBSSID(network);
+                if (!raw || CFGetTypeID(raw) != CFStringGetTypeID()) continue;
+                NSString *bssid = (__bridge NSString *)raw;
+                if ([bssid caseInsensitiveCompare:wantBSSID] != NSOrderedSame) continue;
+            }
+            CFRetain(network);
+            if (outRSSI) *outRSSI = WiFiNetworkGetRSSI(network);
+            return network;
+        }
     }
     return NULL;
 }
@@ -129,7 +144,7 @@ static void liush_helper_waitFlag(int *flag, NSTimeInterval timeoutSeconds) {
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc < 3 || strcmp(argv[1], "join") != 0) {
-            liush_helper_writeResult(20, nil, @"用法: liushwifihelper join <ssid>");
+            liush_helper_writeResult(20, nil, @"用法: liushwifihelper join <ssid> [bssid]");
             return 2;
         }
         NSString *ssid = [NSString stringWithUTF8String:argv[2]];
@@ -137,6 +152,9 @@ int main(int argc, char **argv) {
             liush_helper_writeResult(21, nil, @"SSID 为空");
             return 2;
         }
+        // v5.4.3：可选第 4 参 = 目标 BSSID（同名兜底指定 AP）；空串按未指定处理。
+        NSString *wantBSSID = (argc >= 4) ? [NSString stringWithUTF8String:argv[3]] : nil;
+        if (wantBSSID.length == 0) wantBSSID = nil;
 
         __liush_manager_ref manager = WiFiManagerClientCreate(kCFAllocatorDefault, 0);
         if (!manager) {
@@ -185,9 +203,9 @@ int main(int argc, char **argv) {
         CFStringRef want = CFStringCreateWithCString(kCFAllocatorDefault, argv[2], kCFStringEncodingUTF8);
         NSInteger targetRSSI = 0;
         NSString *source = @"";
-        __liush_network_ref target = liush_helper_findNetwork(g_scanLive, want, &targetRSSI);
+        __liush_network_ref target = liush_helper_findNetwork(g_scanLive, want, wantBSSID, &targetRSSI);
         if (target) {
-            source = @"现场扫描";
+            source = wantBSSID ? @"现场扫描(指定BSSID)" : @"现场扫描";
         } else {
             // 兜底：已存网络列表自带凭据（不在现场结果里也允许尝试关联）。
             CFArrayRef known = WiFiManagerClientCopyNetworks(manager);
@@ -197,13 +215,15 @@ int main(int argc, char **argv) {
                     [knownList addObject:(__bridge id)CFArrayGetValueAtIndex(known, i)];
                 }
                 CFRelease(known);  // Copy 规则归我们释放；元素已被 knownList 持有
-                target = liush_helper_findNetwork(knownList, want, &targetRSSI);
+                target = liush_helper_findNetwork(knownList, want, nil, &targetRSSI);
                 if (target) source = @"已存网络";
             }
         }
         CFRelease(want);
         if (!target) {
-            liush_helper_writeResult(13, ssid, @"扫描与已存网络都找不到该 SSID");
+            liush_helper_writeResult(13, ssid,
+                wantBSSID ? @"扫描与已存网络都找不到该 SSID（含指定 BSSID）"
+                          : @"扫描与已存网络都找不到该 SSID");
             return 1;
         }
 
@@ -224,7 +244,8 @@ int main(int argc, char **argv) {
         }
 
         liush_helper_writeResult(assocCode, ssid,
-            [NSString stringWithFormat:@"%@ rssi=%ld", source, (long)targetRSSI]);
+            [NSString stringWithFormat:@"%@ rssi=%ld%@", source, (long)targetRSSI,
+                wantBSSID ? [NSString stringWithFormat:@" bssid=%@", wantBSSID] : @""]);
         return assocCode == 0 ? 0 : 1;
     }
 }

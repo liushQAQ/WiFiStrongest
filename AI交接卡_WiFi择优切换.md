@@ -1,6 +1,6 @@
 # AI 交接卡 · WiFi 择优切换插件（com.liush.wifistrongest）
 
-> 交接时间：2026-11-29 19:00 · 交接人：WorkBuddy · 状态更新：2026-11-30 00:45 **v5.4.2-52 已编译并双包就绪**（GetDevice 竞态 SIGBUS + arm64e PAC 双因根修；CI run#52 成功、二进制验收 PASS：helper 纯 arm64 / tweak fat；roothide 直装版 + v4 探针包已上传手机缓存、只传未装，装时机由老总定；详见「实施记录 11-13/14」）
+> 交接时间：2026-11-29 19:00 · 交接人：WorkBuddy · 状态更新：2026-11-30 09:00 **v5.4.2-52 已装机健康**（08:26 首次真触发全链正确零崩溃）→ **v5.4.3-53 同名兜底档已定版落地**（老总拍板；引擎判定+helper 指定 BSSID 关联+面板；详见「需求定版第 6 条 + 实施记录 14」）；运维侧 mcpcli 节点发现根治（Tailscale 1.104.6 `os`→`OS` 字段变更）
 > 接手者读完本文即可开工，禁止脱离本文瞎改。
 
 ---
@@ -16,8 +16,9 @@ Dopamine/ElleKit rootless 越狱插件，替代闭源 StrongerFi，**跨 SSID �
 3. **排序**：信号分 + 5G 加分（prefer5GMaxDiff=15 的一半 7.5）+ 白名单加分（默认 20，权重高于 5G 偏好），最高分立刻连
 4. **频段判定只看信道号**（1~14=2.4G，15~196=5G，>196=5/6G），绝不看 SSID 命名（命名可能是假的）
 5. **未连接 WiFi 绝不扫描**（含手动扫描）——此状态扫描实证崩 SpringBoard
+6. **同名兜底（v5.4.3 新增，老总 2026-11-30 拍板「可以。加」）**：四台有线桥接路由器同名组网，同名 AP 间默认仍归 iOS 原生漫游；只有当 ①跨 SSID 无候选 ②当前信号跌破深水线（默认 -78，低于触发阈值）③持续满观察期（默认 30s 墙钟，受 60s 空扫退避顺延）④同名里存在优 ≥8dB 的 BSSID（当前 AP 天然被 8dB 门槛排除）——四条件齐备才由 helper **指定 BSSID 关联**（`join <ssid> <bssid>`）；动手即进兜底冷却 600s（成败都算，防多 AP 间蹦），iOS 自己漫游好转永远不打扰。扫描结果字典 v5.4.3 起带 `bssid` 键（空串=符号缺失，兜底自动跳过）。
 
-**当前面板默认参数**：最短扫描间隔 10s（用户改过 5s）/ 2.4G 触发 -75 / 5G 触发 -72 / 目标阈值 -70 / 最小差值 3 / 失败冷却 300s / 锁屏不扫描 开 / 详细日志 开。
+**当前面板默认参数**：最短扫描间隔 10s（用户改过 5s）/ 2.4G 触发 -75 / 5G 触发 -72 / 目标阈值 -70 / 最小差值 3 / 失败冷却 300s / 同名兜底 开（深水线 -78 / 观察 30s / 最小改善 8dB）/ 锁屏不扫描 开 / 详细日志 开。
 
 ---
 
@@ -118,6 +119,12 @@ Dopamine/ElleKit rootless 越狱插件，替代闭源 StrongerFi，**跨 SSID �
     - 2026-11-30 00:44 双包已上传手机缓存 `/var/mobile/Library/Caches/ios-mcp-uploads/`（只传不装，零干扰）：`probe_v4_arm64e.deb` + `com.liush.wifistrongest_5.4.2-52_iphoneos-arm64e-roothide.deb`。装探针=先验新 helper（root 上下文，与引擎 spawn 同构）；装直装版=正式升级（respring 一次）。装哪个、何时装由老总定。
     - 踩坑留档：build.yml 的 `on:push` 会对 main 自动构建发版——**手动 workflow_dispatch 必双跑重复 Release**（本次 dispatch run 已当场取消、保留 push run）。以后发版一律 push 自动触发，禁止手动 dispatch。
 13. **本机编译缺口（踩坑留档）**：clang64 的 ld64.lld 为 mingw 构建**无 tapi 支持**（正常 v4 tbd 报 unsupported file type）；SDK 缺 MobileWiFi.framework/tbd（CI 的 SDK 有）；无 WSL 发行版；TheosWin-master 只是脚本。**结论：本机只能语法编译，链接必须走 CI**——修复源码就绪后需老总明令触发 CI 打包。
+14. **2026-11-30 v5.4.3 同名兜底定版落地（老总拍板「可以。加」）**：
+    - **背景**：装机 v5.4.2 后 08:26 首次真触发（liush 2.4G -77 跌破 -75 → ScanAsync → 8 网络全被同 SSID 过滤/低于目标 → 正确跳过，零崩溃）——暴露真痛点：**四台桥接路由器同名，iOS 漫游赖在差 AP 不走**。老总问「四路由器同名不算吗」→ 定版同名兜底档（需求定版第 6 条）。
+    - **改动**：① MobileWiFi.m `scanNetworks` 字典补 `bssid` 键；② Engine 新增 `meshRescueCandidate`（四重防蹦判定）+ `!best` 分支兜底执行路径（跨 SSID 主路径零改动）+ `sameMeshLowSince/lastMeshRescueAt` 状态（SSID 变化/信号回升/needScan 不成立三处清零）；③ `executeSwitchViaHelper:bssid:` 第 4 参传 BSSID；④ Helper `join <ssid> [bssid]` 两轮匹配（SSID+BSSID 精确 → 退回仅 SSID → 已存网络兜底），extern 补 `WiFiNetworkGetBSSID`；⑤ 面板新增「同名兜底」组（开关/深水线/观察期/最小改善）。
+    - **CI/发版**：run#53 = push 自动触发（build.yml on:push，禁手动 dispatch 铁律 12 同款）；版本 5.4.3，build 号 53。
+    - **验证状态**：本机语法级自检过（调用点一致、括号平衡、plist 合法）；**helper 指定 BSSID 关联未真机验证**——待真实触发（跌深水线 + 同名有优 AP）或老总手动弱信号场景。
+    - **运维侧根治（同日）**：手机换节点反复失联的总根因 = Tailscale 客户端升 1.104.6 后 `status --json` 字段 `os`→`OS`（大写），mcpcli 发现全落空；已修三层（OS/os 双兼容 + 候选队列在线优先逐个 4s 试连故障转移 + 记住最后可用节点 `_mcp_last_base.txt`），冷启动 9.5s 自动挂上 liush14pm-8；守护 pid 27508 持续只读收证。
 
 ---
 
@@ -157,5 +164,6 @@ Dopamine/ElleKit rootless 越狱插件，替代闭源 StrongerFi，**跨 SSID �
 | 5.4.0-48/49 | run#48 = 46256237282 / run#49 = 46257217820 | 架构改造：切换执行移出 SpringBoard，独立工具 liushwifihelper（TOOL+entitlements+posix_spawn+结果文件）；-49 补 after-stage 显式 ldid 签 entitlements（run#48 实测多架构产物零签名） |
 | 5.4.1-51 | run#51 = 46259781131 | helper runloop 预热 2.5s（首测 .ips：GetDevice 读未就绪字典 SIGBUS）；真机装机成功、引擎健康、SpringBoard 零崩溃；三连测仍崩同栈 → 头号嫌疑 mobile uid，root 上下文实测进行中 |
 | 5.4.2-52 | run#52 = 46285174792 | helper 根修双因定稿：GetDevice→CopyDevices 0.5s 轮询 15s 截止（竞态 SIGBUS 根修，wifiutil 配方；root 探针 .ips 225317 同栈崩推翻 uid 嫌疑）+ helper 纯 arm64 弃 arm64e slice（.ips 230030 PAC failure）；已验收、双包上传手机缓存待装 |
+| 5.4.3-53 | run#53（push 自动） | 同名兜底档（老总拍板）：引擎 meshRescueCandidate 四重防蹦判定 + helper `join <ssid> [bssid]` 指定 BSSID 关联 + 扫描字典补 bssid + 面板「同名兜底」组；v5.4.2 已装机（06:38 引擎日志实锤），08:26 首次真触发全链正确零崩溃 |
 
-**当前装机版本：v5.4.1-51（roothide 转换装法）；v5.4.2-52 双包已传手机缓存、待老总定装机时机。最新发布：GitHub Release v5.4.2-52。**
+**当前装机版本：v5.4.2-52（2026-11-30 06:38 装机，引擎日志自检实锤）；v5.4.3-53 待装机。最新发布：GitHub Release v5.4.3-53。**

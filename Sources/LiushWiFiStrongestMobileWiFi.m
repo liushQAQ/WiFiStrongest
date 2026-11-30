@@ -416,8 +416,12 @@ static void liush_wifistrongest_scanCallback(LiushWiFiStrongestDeviceRef device,
         if (!name || CFGetTypeID(name) != CFStringGetTypeID() || CFStringGetLength(name) == 0) continue;
         NSInteger networkRSSI = _networkRSSI ? _networkRSSI(network) : -100;
         NSInteger networkChannel = [self liush_wifistrongest_channelFor:network];
+        // v5.4.3：同名兜底需要按 BSSID 指定关联（四台桥接路由器同名，只按 SSID 关联
+        // 系统未必挑中我们要的那台）。空串 = BSSID 符号缺失，引擎据此跳过兜底。
+        NSString *networkBSSID = [self liush_wifistrongest_bssidFor:network] ?: @"";
         [result addObject:@{
             @"ssid": (__bridge NSString *)name,
+            @"bssid": networkBSSID,
             @"rssi": @(networkRSSI),
             @"channel": @(networkChannel),
             @"is5g": @(networkChannel > 14),

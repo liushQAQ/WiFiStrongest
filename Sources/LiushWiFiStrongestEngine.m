@@ -100,6 +100,8 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
 @property (nonatomic, copy) NSString *lastNetworkSSID;
 @property (nonatomic, strong) NSDate *lastNetworkChangeAt;
 @property (nonatomic, strong) NSDate *lastEmptyScanAt;
+@property (nonatomic, strong) NSDate *sameMeshLowSince;   // v5.4.3：同名兜底深水线起始时刻（墙钟）
+@property (nonatomic, strong) NSDate *lastMeshRescueAt;   // v5.4.3：同名兜底冷却锚点（成败都冷却）
 // 5G 连续低于触发阈值的针数：5G 读数抖得凶，连续 2 针都低才真扫。
 @property (nonatomic, assign) NSInteger lowStreak5G;
 // 未连接且开了自动连时已尝试的次数：最多 3 次，用完等下次解锁重置。
@@ -330,7 +332,65 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
 // 本进程内不再调用任何关联 API。三次实证：SpringBoard 内关联，过渡期必崩；
 // wifiutil 十年生产验证的就是「独立进程持 entitlement 执行」这套架构。
 // 本方法跑在引擎自建串行队列上，阻塞 waitpid 不影响主线程节拍。
-- (BOOL)liush_wifistrongest_executeSwitchViaHelper:(NSString *)ssid {
+// v5.4.3 同名兜底（老总 2026-11-30 拍板）：家里四台有线桥接路由器同名组网，iOS 原生
+// 漫游会赖在差 AP 上不走（08:26 实测 -77 卡信道 1 半分钟不挪窝）。本档不改跨 SSID
+// 主路径，只在「没有跨 SSID 候选」且当前信号长期深陷时，从同名扫描结果里挑显著更优
+// 的 BSSID 交给 helper 指定关联（系统自选不保证挑对）。四重防蹦：深水线以下 +
+// 持续 ≥30s（墙钟计时，60s 空扫退避会顺延，可接受）+ 同名有优 ≥8dB 的 AP + 兜底冷却。
+- (NSDictionary *)liush_wifistrongest_meshRescueCandidate:(LiushWiFiStrongestConfig *)config
+                                                 networks:(NSArray<NSDictionary *> *)networks
+                                               currentSSID:(NSString *)currentSSID
+                                               currentRSSI:(NSInteger)currentRSSI
+                                                  prefer5G:(BOOL)prefer5G
+                                             prefer5GBonus:(NSInteger)prefer5GBonus {
+    if (![config liush_wifistrongest_boolForKey:@"sameMeshRescueEnabled" defaultValue:YES]) {
+        self.sameMeshLowSince = nil;
+        return nil;
+    }
+    NSInteger deepLine = [config liush_wifistrongest_integerForKey:@"sameMeshRescueRSSI"
+                                                       defaultValue:-78];
+    NSInteger holdSeconds = MAX((NSInteger)10,
+        [config liush_wifistrongest_integerForKey:@"sameMeshRescueHold" defaultValue:30]);
+    NSInteger minImprove = MAX((NSInteger)3,
+        [config liush_wifistrongest_integerForKey:@"sameMeshRescueMinImprove" defaultValue:8]);
+    NSInteger rescueCooldown = MAX((NSInteger)60,
+        [config liush_wifistrongest_integerForKey:@"sameMeshRescueCooldown" defaultValue:600]);
+
+    if (self.lastMeshRescueAt &&
+        -[self.lastMeshRescueAt timeIntervalSinceNow] < (NSTimeInterval)rescueCooldown) {
+        return nil;  // 兜底冷却中：成败都算动手过，600s 内绝不连切（防四 AP 之间蹦）
+    }
+    if (currentRSSI > deepLine) {
+        self.sameMeshLowSince = nil;  // 回升到深水线以上，观察清零
+        return nil;
+    }
+    if (!self.sameMeshLowSince) {
+        self.sameMeshLowSince = [NSDate date];
+        [LiushWiFiStrongestLog liush_wifistrongest_log:
+            @"同名兜底：信号 %lddBm 低于深水线 %lddBm，开始 %lds 持续观察（期间 iOS 自己漫游好转就作罢）",
+            (long)currentRSSI, (long)deepLine, (long)holdSeconds];
+        return nil;
+    }
+    NSTimeInterval held = -[self.sameMeshLowSince timeIntervalSinceNow];
+    if (held < (NSTimeInterval)holdSeconds) return nil;
+
+    NSDictionary *bestMesh = nil;
+    double bestScore = -1.0;
+    for (NSDictionary *network in networks) {
+        NSString *candidateSSID = network[@"ssid"];
+        if (![candidateSSID isKindOfClass:[NSString class]]) continue;
+        if (![candidateSSID isEqualToString:currentSSID]) continue;  // 只看同名
+        NSInteger candidateRSSI = [network[@"rssi"] integerValue];
+        if (candidateRSSI >= 0 || candidateRSSI <= -100) continue;
+        if (candidateRSSI < currentRSSI + minImprove) continue;  // 必须显著更优；当前 AP 自身不可能比自己好 8dB，天然排除
+        double score = liush_wifistrongest_quality(candidateRSSI)
+            + ((prefer5G && [network[@"is5g"] boolValue]) ? prefer5GBonus * 0.5 : 0.0);
+        if (score > bestScore) { bestScore = score; bestMesh = network; }
+    }
+    return bestMesh;
+}
+
+- (BOOL)liush_wifistrongest_executeSwitchViaHelper:(NSString *)ssid bssid:(NSString *)bssid {
     NSString *binary = liush_wifistrongest_helperBinaryPath();
     if (binary.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:binary]) {
         [LiushWiFiStrongestLog liush_wifistrongest_log:@"切换中止：独立工具不存在（%@）", binary];
@@ -340,7 +400,9 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
     remove([liush_wifistrongest_helperResultPath() fileSystemRepresentation]);
 
     const char *path = [binary fileSystemRepresentation];
-    const char *args[] = {path, "join", [ssid fileSystemRepresentation], NULL};
+    // v5.4.3：第 4 参为目标 BSSID（同名兜底用）；空串 = 不指定，系统自选。
+    const char *bssidArg = (bssid.length > 0) ? [bssid fileSystemRepresentation] : "";
+    const char *args[] = {path, "join", [ssid fileSystemRepresentation], bssidArg, NULL};
     pid_t pid = -1;
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
@@ -354,7 +416,8 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
         return NO;
     }
     [LiushWiFiStrongestLog liush_wifistrongest_log:
-        @"切换执行已移交独立工具（pid %d）：SpringBoard 内不再直接调关联 API", (int)pid];
+        @"切换执行已移交独立工具（pid %d%@）：SpringBoard 内不再直接调关联 API",
+        (int)pid, (bssid.length > 0) ? [NSString stringWithFormat:@"，指定 BSSID %@", bssid] : @""];
 
     // waitpid 轮询，35s 截止（helper 内部扫描 15s / 关联 30s 各有截止，这里是兜底）。
     int status = 0;
@@ -424,6 +487,7 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
     if (![self.lastNetworkSSID isEqualToString:identity]) {
         self.lastNetworkChangeAt = [NSDate date];
         self.lastNetworkSSID = identity;
+        self.sameMeshLowSince = nil;  // v5.4.3：换了网络，同名兜底观察无意义，清零
     }
 
     NSInteger minGap = MAX((NSInteger)5, [config liush_wifistrongest_integerForKey:@"scanInterval"
@@ -472,6 +536,7 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
     BOOL needScan = belowTrigger;
     if (!forced) {
         if (!needScan) {
+            self.sameMeshLowSince = nil;  // v5.4.3：信号回到触发线以上（必高于深水线），兜底观察清零
             // 固定文案（不带实时信号值），note 去重才生效，只在跨阈值时写一条；信号值看心跳/自检。
             [self liush_wifistrongest_note:[NSString stringWithFormat:
                 @"当前信号不低于 %@ 触发阈值 %lddBm，不扫描",
@@ -567,12 +632,57 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
         }
     }
 
-    if (!best) {
+    NSDictionary *meshBest = nil;
+    if (!best && connected) {
+        // v5.4.3：跨 SSID 没有候选时，评估同名兜底（不满足条件返回 nil，主路径零影响）
+        meshBest = [self liush_wifistrongest_meshRescueCandidate:config
+                                                        networks:networks
+                                                      currentSSID:currentSSID
+                                                      currentRSSI:currentRSSI
+                                                         prefer5G:prefer5G
+                                                    prefer5GBonus:prefer5GBonus];
+    }
+    if (!best && !meshBest) {
         self.lastEmptyScanAt = [NSDate date];  // v5.3.4：空手而归，60 秒退避
         [self liush_wifistrongest_note:[NSString stringWithFormat:
             @"判定跳过：没有可切换的候选（可见 %lu 个，被同 SSID/冷却过滤 %lu 个，其余低于目标阈值）",
             (unsigned long)networks.count,
             (unsigned long)MAX((NSInteger)0, (NSInteger)networks.count - (connected ? 1 : 0))]];
+        return;
+    }
+    if (!best) {
+        // v5.4.3 同名兜底执行路径：切同名 SSID 的指定 BSSID（同名 SSID 不设 per-SSID
+        // 冷却，防蹦靠 lastMeshRescueAt 全局冷却）。成败都进兜底冷却，动手即记时。
+        NSString *meshBSSID = meshBest[@"bssid"];
+        if (![meshBSSID isKindOfClass:[NSString class]] || meshBSSID.length == 0) {
+            self.lastEmptyScanAt = [NSDate date];
+            [self liush_wifistrongest_note:@"同名兜底跳过：扫描结果缺 BSSID（私有符号不可用），无法指定关联"];
+            return;
+        }
+        self.lastMeshRescueAt = [NSDate date];
+        self.sameMeshLowSince = nil;
+        NSInteger meshRSSI = [meshBest[@"rssi"] integerValue];
+        [LiushWiFiStrongestLog liush_wifistrongest_log:
+            @"同名兜底切换：%@ %lddBm 低于深水线已满观察期 → 切同名最优 AP %@(%lddBm 信道 %@)",
+            currentSSID, (long)currentRSSI, meshBSSID, (long)meshRSSI,
+            ([meshBest[@"channel"] isKindOfClass:[NSNumber class]]) ? [meshBest[@"channel"] stringValue] : @"?"];
+        BOOL joined = NO;
+        @try {
+            // 45 秒全面静默与跨 SSID 主路径同款（v5.3.10 铁律：关联下发即进过渡期保护）。
+            self.associationGraceUntil = [NSDate dateWithTimeIntervalSinceNow:45.0];
+            joined = [self liush_wifistrongest_executeSwitchViaHelper:currentSSID
+                                                                bssid:meshBSSID];
+        } @catch (NSException *exception) {
+            [LiushWiFiStrongestLog liush_wifistrongest_log:@"切换阶段异常：%@", exception];
+        }
+        if (joined) {
+            self.lastSwitch = [NSDate date];
+            [LiushWiFiStrongestLog liush_wifistrongest_log:
+                @"切换成功：%@（同名兜底 → %@）", currentSSID, meshBSSID];
+        } else {
+            [LiushWiFiStrongestLog liush_wifistrongest_log:
+                @"同名兜底切换失败：%@ → %@（兜底冷却期内不再尝试）", currentSSID, meshBSSID];
+        }
         return;
     }
     self.lastEmptyScanAt = nil;  // 有候选了，解除退避
@@ -595,7 +705,7 @@ static void liush_wifistrongest_crashReportCallback(CFNotificationCenterRef cent
         // v5.4.0 保留（铁律 5：切网过渡期连读都不读，独立于执行在哪边）。
         self.associationGraceUntil = [NSDate dateWithTimeIntervalSinceNow:45.0];
         // v5.4.0：执行连接移出 SpringBoard——posix_spawn 独立工具，本进程不再碰关联 API。
-        joined = [self liush_wifistrongest_executeSwitchViaHelper:targetSSID];
+        joined = [self liush_wifistrongest_executeSwitchViaHelper:targetSSID bssid:nil];
     } @catch (NSException *exception) {
         [LiushWiFiStrongestLog liush_wifistrongest_log:@"切换阶段异常：%@", exception];
     }
