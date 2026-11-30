@@ -26,6 +26,32 @@
                                         maxHops:(NSInteger)maxHops
                                         timeout:(NSTimeInterval)timeout;
 
+// ===== v5.6.0 补齐的完整网络调试工具集（同样只在面板进程，零 MobileWiFi）=====
+
+// 本机网络信息：读系统接口与路由表，纯只读。
+// 返回 @{@"ip",@"gateway",@"netmask",@"dns":@[...],@"bssid"(来自snapshot),
+//        @"ssid",@"channel",@"band",@"rssi",@"raw"}。
++ (NSDictionary *)liush_wifistrongest_localInfo;
+
+// 局域网设备扫描：从本机 IP/掩码推网段，对 /24 逐个 ping + 读 arp 缓存拿 MAC。
+// 返回 @{@"subnet",@"devices":[@{@"ip",@"mac",@"vendor",@"alive"}],@"raw"}。
+// progress 块每扫完一个 IP 回调（done/total），cancel 返回 YES 提前结束。
++ (NSDictionary *)liush_wifistrongest_scanLANWithProgress:(void (^)(NSInteger done, NSInteger total))progress
+                                                   cancel:(BOOL (^)(void))cancel;
+
+// IP 空闲检测：网段内 ping 不通的地址 = 疑似空闲。复用 LAN 扫描结果，按占用/空闲分组。
+// 返回 @{@"subnet",@"used":@[...],@"free":@[...],@"raw"}。
++ (NSDictionary *)liush_wifistrongest_ipIdleWithProgress:(void (^)(NSInteger done, NSInteger total))progress
+                                                  cancel:(BOOL (^)(void))cancel;
+
+// 端口探测：TCP connect 到 host:port（默认超时 1.5s），判断服务是否开放。
+// ports 传 NSNumber 数组；返回 @{@"host",@"results":[@{@"port",@"open",@"name"}],@"raw"}。
++ (NSDictionary *)liush_wifistrongest_probeHost:(NSString *)host ports:(NSArray<NSNumber *> *)ports;
+
+// DNS 解析：getaddrinfo 域名→IP（不依赖 dig/nslookup 是否存在）。
+// 返回 @{@"host",@"addresses":@[...],@"ok",@"raw"}。
++ (NSDictionary *)liush_wifistrongest_resolveHost:(NSString *)host;
+
 // 漫游/链路质量测试：duration 秒内每 interval 秒 ping 一包，同时采样 RSSI
 // （RSSI 由调用方传入采样块，从 snapshot 读当前信号）。
 // 返回 @{@"host",@"samples":[@{@"t",@"rtt",@"ok",@"rssi"}],@"sent",@"received",

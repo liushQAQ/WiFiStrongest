@@ -34,11 +34,9 @@
     bar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     UIBarButtonItem *flex = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
     UIBarButtonItem *refresh = [[UIBarButtonItem alloc] initWithTitle:@"刷新" style:UIBarButtonItemStylePlain target:self action:@selector(liush_refresh)];
-    UIBarButtonItem *ping = [[UIBarButtonItem alloc] initWithTitle:@"Ping" style:UIBarButtonItemStylePlain target:self action:@selector(liush_pingPrompt)];
-    UIBarButtonItem *trace = [[UIBarButtonItem alloc] initWithTitle:@"路由" style:UIBarButtonItemStylePlain target:self action:@selector(liush_tracePrompt)];
-    UIBarButtonItem *roam = [[UIBarButtonItem alloc] initWithTitle:@"漫游" style:UIBarButtonItemStylePlain target:self action:@selector(liush_roamPrompt)];
+    UIBarButtonItem *tools = [[UIBarButtonItem alloc] initWithTitle:@"工具" style:UIBarButtonItemStylePlain target:self action:@selector(liush_toolMenu)];
     UIBarButtonItem *copy = [[UIBarButtonItem alloc] initWithTitle:@"复制" style:UIBarButtonItemStylePlain target:self action:@selector(liush_copy)];
-    bar.items = @[ refresh, flex, ping, flex, trace, flex, roam, flex, copy ];
+    bar.items = @[ refresh, flex, tools, flex, copy ];
     [self.view addSubview:bar];
 
     self.resultView = [[UITextView alloc] initWithFrame:CGRectMake(0, 48, self.view.bounds.size.width, self.view.bounds.size.height - 48)];
@@ -241,6 +239,109 @@
         message:@"网络信息和诊断结果已复制到剪贴板。" preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
+}
+
+#pragma mark - v5.6.0 完整工具菜单
+
+- (void)liush_toolMenu {
+    if (self.testing) { [self liush_busy]; return; }
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"网络调试工具"
+        message:@"全部只读 / 系统命令，绝不触发切换，不会安全模式。"
+        preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    NSArray *items = @[
+        @{ @"t":@"Ping 测试（丢包/延迟/抖动）", @"a":NSStringFromSelector(@selector(liush_pingPrompt)) },
+        @{ @"t":@"路由追踪（逐跳）", @"a":NSStringFromSelector(@selector(liush_tracePrompt)) },
+        @{ @"t":@"漫游/链路质量（信号曲线）", @"a":NSStringFromSelector(@selector(liush_roamPrompt)) },
+        @{ @"t":@"本机网络信息（IP/网关/DNS/BSSID）", @"a":NSStringFromSelector(@selector(liush_localInfo)) },
+        @{ @"t":@"局域网设备扫描（在线设备/MAC）", @"a":NSStringFromSelector(@selector(liush_scanLAN)) },
+        @{ @"t":@"IP 空闲检测（占用/空闲地址）", @"a":NSStringFromSelector(@selector(liush_ipIdle)) },
+        @{ @"t":@"端口探测（服务是否开放）", @"a":NSStringFromSelector(@selector(liush_portProbe)) },
+        @{ @"t":@"DNS 解析（域名→IP）", @"a":NSStringFromSelector(@selector(liush_dnsResolve)) },
+    ];
+    for (NSDictionary *item in items) {
+        NSString *selName = [item[@"a"] copy];
+        [sheet addAction:[UIAlertAction actionWithTitle:item[@"t"] style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            SEL sel = NSSelectorFromString(selName);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+            [self performSelector:sel];
+#pragma clang diagnostic pop
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = self.view;
+    sheet.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width/2, 44, 1, 1);
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)liush_localInfo {
+    NSDictionary *r = [LiushWiFiStrongestNetDiag liush_wifistrongest_localInfo];
+    [self liush_append:[NSString stringWithFormat:@"----- 本机网络信息 -----\n%@\n----------------------------", r[@"raw"] ?: @"读取失败"]];
+}
+
+// 网段扫描/空闲检测共用的进度提示：标题显示进度，跑完恢复。
+- (void)liush_runSweep:(NSString *)title task:(NSDictionary * (^)(void (^)(NSInteger, NSInteger), BOOL (^)(void)))task {
+    self.testing = YES;
+    [self liush_append:[NSString stringWithFormat:@"----- %@（扫描 /24 网段，约 20~40 秒）-----\n", title]];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSDictionary *r = task(^(NSInteger done, NSInteger total) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) s = weakSelf;
+                if (s) s.title = [NSString stringWithFormat:@"%@ %ld/%ld", title, (long)done, (long)total];
+            });
+        }, ^BOOL { return NO; });
+        [self liush_append:[NSString stringWithFormat:@"%@\n----------------------------", r[@"raw"] ?: @"扫描失败"]];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s) { s.title = @"WiFi 工具箱"; s.testing = NO; }
+        });
+    });
+}
+
+- (void)liush_scanLAN {
+    [self liush_runSweep:@"局域网设备扫描" task:^NSDictionary *(void (^p)(NSInteger, NSInteger), BOOL (^c)(void)) {
+        return [LiushWiFiStrongestNetDiag liush_wifistrongest_scanLANWithProgress:p cancel:c];
+    }];
+}
+
+- (void)liush_ipIdle {
+    [self liush_runSweep:@"IP 空闲检测" task:^NSDictionary *(void (^p)(NSInteger, NSInteger), BOOL (^c)(void)) {
+        return [LiushWiFiStrongestNetDiag liush_wifistrongest_ipIdleWithProgress:p cancel:c];
+    }];
+}
+
+- (void)liush_portProbe {
+    __weak typeof(self) weakSelf = self;
+    [self liush_promptHost:@"端口探测" message:@"探测目标主机常用端口是否开放（网关填 192.168.x.1）。" action:^(NSString *host) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        self.testing = YES;
+        [self liush_append:[NSString stringWithFormat:@"----- 端口探测 %@ 开始 -----\n", host]];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSDictionary *r = [LiushWiFiStrongestNetDiag liush_wifistrongest_probeHost:host ports:nil];
+            [self liush_append:[NSString stringWithFormat:@"%@\n----------------------------", r[@"raw"] ?: @"探测失败"]];
+            if (self) self.testing = NO;
+        });
+    }];
+}
+
+- (void)liush_dnsResolve {
+    __weak typeof(self) weakSelf = self;
+    [self liush_promptHost:@"DNS 解析" message:@"域名 → IP，用系统 getaddrinfo。" action:^(NSString *host) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        self.testing = YES;
+        [self liush_append:[NSString stringWithFormat:@"----- DNS 解析 %@ -----\n", host]];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSDictionary *r = [LiushWiFiStrongestNetDiag liush_wifistrongest_resolveHost:host];
+            [self liush_append:[NSString stringWithFormat:@"%@\n----------------------------", r[@"raw"] ?: @"解析失败"]];
+            if (self) self.testing = NO;
+        });
+    }];
 }
 
 @end
