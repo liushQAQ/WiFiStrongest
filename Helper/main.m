@@ -18,6 +18,7 @@
 #import <Foundation/Foundation.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <string.h>
+#import <dlfcn.h>
 #ifdef THEOS_PACKAGE_SCHEME_ROOTHIDE
 #import <roothide.h>
 #endif
@@ -47,7 +48,8 @@ extern void WiFiDeviceClientAssociateAsync(__liush_device_ref device,
                                            __liush_network_ref network,
                                            void (^callback)(int result));
 extern CFStringRef WiFiNetworkGetSSID(__liush_network_ref network);
-extern CFStringRef WiFiNetworkGetBSSID(__liush_network_ref network);
+// v5.4.3：WiFiNetworkGetBSSID 不在 theos SDK 的 MobileWiFi.tbd（同 CopyAvailableNetworks
+// 先例，铁律 9 同源）——直链必炸 CI 链接，改 dlsym 运行时解析（引擎侧同配方）。
 extern int WiFiNetworkGetRSSI(__liush_network_ref network);
 
 // ---- 结果文件 ----
@@ -105,18 +107,20 @@ static void liush_helper_scanCallback(__liush_device_ref device, CFArrayRef resu
 // 对象绝不能在关联完成前被释放——v5.3.9 保活结论：无效于崩溃但对生命周期正确）。
 // v5.4.3：wantBSSID 非空时两轮匹配——先 SSID+BSSID 精确（同名兜底指定 AP），
 // 精确不中再退回仅按 SSID（等价系统自选）。借用规则同引擎侧（Get 系返回值不释放）。
+static CFStringRef (*liush_helper_getBSSID)(__liush_network_ref) = NULL;  // dlsym 解析
+
 static __liush_network_ref liush_helper_findNetwork(NSArray *list, CFStringRef want,
                                                     NSString *wantBSSID, NSInteger *outRSSI) {
     for (int pass = 0; pass < 2; pass++) {
         BOOL matchBSSID = (pass == 0) && wantBSSID.length > 0;
-        if (pass == 0 && wantBSSID.length == 0) continue;  // 未指定 BSSID：只走第二轮
+        if (pass == 0 && (wantBSSID.length == 0 || !liush_helper_getBSSID)) continue;  // 未指定或符号缺失：只走第二轮
         for (id item in list) {
             __liush_network_ref network = (__bridge __liush_network_ref)item;
             CFStringRef name = WiFiNetworkGetSSID(network);
             if (!name || CFGetTypeID(name) != CFStringGetTypeID()) continue;
             if (CFStringCompare(name, want, 0) != 0) continue;
             if (matchBSSID) {
-                CFStringRef raw = WiFiNetworkGetBSSID(network);
+                CFStringRef raw = liush_helper_getBSSID(network);
                 if (!raw || CFGetTypeID(raw) != CFStringGetTypeID()) continue;
                 NSString *bssid = (__bridge NSString *)raw;
                 if ([bssid caseInsensitiveCompare:wantBSSID] != NSOrderedSame) continue;
@@ -143,6 +147,8 @@ static void liush_helper_waitFlag(int *flag, NSTimeInterval timeoutSeconds) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
+        liush_helper_getBSSID = (CFStringRef (*)(__liush_network_ref))
+            dlsym(RTLD_DEFAULT, "WiFiNetworkGetBSSID");  // 缺失=NULL，findNetwork 自动降级
         if (argc < 3 || strcmp(argv[1], "join") != 0) {
             liush_helper_writeResult(20, nil, @"用法: liushwifihelper join <ssid> [bssid]");
             return 2;
