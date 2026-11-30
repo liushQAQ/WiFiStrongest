@@ -166,7 +166,7 @@ static void liush_wifistrongest_decorateCell(UITableViewCell *cell) {
 
 // 关键：MSHookMessageEx 的 original 出参若用全局共享指针，后挂的类会覆盖前一个，
 // 导致前类的 orig 调到后类实现 → UI 错乱/崩溃。改为按「类对象+selector」存独立 orig。
-static const char liush_wifistrongestOrigKey;
+static const char liush_wifistrongestOrigKey = 0;
 
 static void liush_wifistrongest_setOrig(Class cls, SEL sel, IMP orig) {
     NSMutableDictionary *box = objc_getAssociatedObject(cls, &liush_wifistrongestOrigKey);
