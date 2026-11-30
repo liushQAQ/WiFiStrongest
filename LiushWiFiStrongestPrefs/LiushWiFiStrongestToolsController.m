@@ -154,13 +154,22 @@
         self.testing = YES;
         [self liush_append:[NSString stringWithFormat:@"----- Ping %@（5 包）开始 -----\n", host]];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            NSDictionary *r = [LiushWiFiStrongestNetDiag liush_wifistrongest_pingHost:host count:5 timeout:2];
-            NSString *block = [NSString stringWithFormat:
-                @"结果：发 %@ 收 %@ 丢包 %@%%\n延迟 最小 %@ / 平均 %@ / 最大 %@ ms，抖动 %@ ms\n%@\n----------------------------",
-                r[@"sent"], r[@"received"], r[@"loss"], r[@"min"], r[@"avg"], r[@"max"], r[@"jitter"],
-                [r[@"ok"] boolValue] ? @"链路正常" : @"目标不可达或系统 ping 不可用"];
-            [self liush_append:block];
-            if (self) self.testing = NO;
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            @try {
+                NSDictionary *r = [LiushWiFiStrongestNetDiag liush_wifistrongest_pingHost:host count:5 timeout:2];
+                NSString *block = [NSString stringWithFormat:
+                    @"结果：发 %@ 收 %@ 丢包 %@%%\n延迟 最小 %@ / 平均 %@ / 最大 %@ ms，抖动 %@ ms\n%@\n----------------------------",
+                    r[@"sent"], r[@"received"], r[@"loss"], r[@"min"], r[@"avg"], r[@"max"], r[@"jitter"],
+                    [r[@"ok"] boolValue] ? @"链路正常" : @"目标不可达或系统 ping 不可用"];
+                [self liush_append:block];
+            } @catch (NSException *e) {
+                [self liush_append:[NSString stringWithFormat:@"Ping 异常：%@\n----------------------------", e.reason]];
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) s = weakSelf;
+                if (s) s.testing = NO;
+            });
         });
     }];
 }
@@ -174,16 +183,25 @@
         self.testing = YES;
         [self liush_append:[NSString stringWithFormat:@"----- 路由追踪 %@ 开始 -----\n", host]];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            NSDictionary *r = [LiushWiFiStrongestNetDiag liush_wifistrongest_traceHost:host maxHops:20 timeout:1];
-            NSMutableString *block = [NSMutableString string];
-            NSArray *hops = r[@"hops"] ?: @[];
-            for (NSDictionary *hop in hops) {
-                [block appendFormat:@"%2@  %-16@  %@ ms\n",
-                    hop[@"ttl"], hop[@"ip"], hop[@"rtt"]];
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            @try {
+                NSDictionary *r = [LiushWiFiStrongestNetDiag liush_wifistrongest_traceHost:host maxHops:20 timeout:1];
+                NSMutableString *block = [NSMutableString string];
+                NSArray *hops = r[@"hops"] ?: @[];
+                for (NSDictionary *hop in hops) {
+                    [block appendFormat:@"%2@  %-16@  %@ ms\n",
+                        hop[@"ttl"], hop[@"ip"], hop[@"rtt"]];
+                }
+                [block appendFormat:@"%@\n----------------------------", [r[@"reached"] boolValue] ? @"已到达目标" : @"未到达（可能被防火墙拦截）"];
+                [self liush_append:block];
+            } @catch (NSException *e) {
+                [self liush_append:[NSString stringWithFormat:@"路由追踪异常：%@\n----------------------------", e.reason]];
             }
-            [block appendFormat:@"%@\n----------------------------", [r[@"reached"] boolValue] ? @"已到达目标" : @"未到达（可能被防火墙拦截）"];
-            [self liush_append:block];
-            if (self) self.testing = NO;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) s = weakSelf;
+                if (s) s.testing = NO;
+            });
         });
     }];
 }
@@ -203,21 +221,25 @@
                 NSDictionary *cur = s[@"current"];
                 return [cur isKindOfClass:[NSDictionary class]] ? [cur[@"rssi"] integerValue] : 0;
             };
-            NSDictionary *r = [LiushWiFiStrongestNetDiag liush_wifistrongest_roamTestHost:host
-                duration:20 interval:1 rssiBlock:rssiBlock
-                progress:^(NSInteger done, NSInteger total) {
-                    // 进度不刷 textview（避免频繁重排），只在标题显示。
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        __strong typeof(weakSelf) s = weakSelf;
-                        if (s) s.title = [NSString stringWithFormat:@"漫游 %ld/%ld", (long)done, (long)total];
-                    });
-                }
-                cancel:^BOOL { return NO; }];
-            NSString *block = [NSString stringWithFormat:
-                @"结果：发 %@ 收 %@ 丢包 %@%%\n延迟 平均 %@ / 最大 %@ ms，抖动 %@ ms\n信号 最小 %@ / 最大 %@ / 平均 %@ dBm\n历时 %.1f 秒\n----------------------------",
-                r[@"sent"], r[@"received"], r[@"loss"], r[@"avg"], r[@"max"], r[@"jitter"],
-                r[@"rssiMin"], r[@"rssiMax"], r[@"rssiAvg"], [r[@"duration"] doubleValue]];
-            [self liush_append:block];
+            @try {
+                NSDictionary *r = [LiushWiFiStrongestNetDiag liush_wifistrongest_roamTestHost:host
+                    duration:20 interval:1 rssiBlock:rssiBlock
+                    progress:^(NSInteger done, NSInteger total) {
+                        // 进度不刷 textview（避免频繁重排），只在标题显示。
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            __strong typeof(weakSelf) s = weakSelf;
+                            if (s) s.title = [NSString stringWithFormat:@"漫游 %ld/%ld", (long)done, (long)total];
+                        });
+                    }
+                    cancel:^BOOL { return NO; }];
+                NSString *block = [NSString stringWithFormat:
+                    @"结果：发 %@ 收 %@ 丢包 %@%%\n延迟 平均 %@ / 最大 %@ ms，抖动 %@ ms\n信号 最小 %@ / 最大 %@ / 平均 %@ dBm\n历时 %.1f 秒\n----------------------------",
+                    r[@"sent"], r[@"received"], r[@"loss"], r[@"avg"], r[@"max"], r[@"jitter"],
+                    r[@"rssiMin"], r[@"rssiMax"], r[@"rssiAvg"], [r[@"duration"] doubleValue]];
+                [self liush_append:block];
+            } @catch (NSException *e) {
+                [self liush_append:[NSString stringWithFormat:@"漫游测试异常：%@\\n----------------------------", e.reason]];
+            }
             dispatch_async(dispatch_get_main_queue(), ^{
                 __strong typeof(weakSelf) s = weakSelf;
                 if (s) s.title = @"WiFi 工具箱";
@@ -279,8 +301,22 @@
 }
 
 - (void)liush_localInfo {
-    NSDictionary *r = [LiushWiFiStrongestNetDiag liush_wifistrongest_localInfo];
-    [self liush_append:[NSString stringWithFormat:@"----- 本机网络信息 -----\n%@\n----------------------------", r[@"raw"] ?: @"读取失败"]];
+    // v5.6.2：本机信息内部要 spawn route/arp（秒级），绝不允许在主线程同步跑——
+    // 这正是「工具箱一使用就闪退」的头号嫌疑。统一后台执行 + 异常兑底。
+    __weak typeof(self) weakSelf = self;
+    [self liush_append:@"----- 本机网络信息 -----\n"];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        NSString *block;
+        @try {
+            NSDictionary *r = [LiushWiFiStrongestNetDiag liush_wifistrongest_localInfo];
+            block = [r[@"raw"] stringByAppendingString:@"\n----------------------------"];
+        } @catch (NSException *e) {
+            block = [NSString stringWithFormat:@"本机信息读取异常：%@\n----------------------------", e.reason];
+        }
+        [self liush_append:block ?: @"读取失败\n----------------------------"];
+    });
 }
 
 // 网段扫描/空闲检测共用的进度提示：标题显示进度，跑完恢复。
@@ -289,13 +325,21 @@
     [self liush_append:[NSString stringWithFormat:@"----- %@（扫描 /24 网段，约 20~40 秒）-----\n", title]];
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSDictionary *r = task(^(NSInteger done, NSInteger total) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                __strong typeof(weakSelf) s = weakSelf;
-                if (s) s.title = [NSString stringWithFormat:@"%@ %ld/%ld", title, (long)done, (long)total];
-            });
-        }, ^BOOL { return NO; });
-        [self liush_append:[NSString stringWithFormat:@"%@\n----------------------------", r[@"raw"] ?: @"扫描失败"]];
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        NSString *raw = nil;
+        @try {
+            NSDictionary *r = task(^(NSInteger done, NSInteger total) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    __strong typeof(weakSelf) s = weakSelf;
+                    if (s) s.title = [NSString stringWithFormat:@"%@ %ld/%ld", title, (long)done, (long)total];
+                });
+            }, ^BOOL { return NO; });
+            raw = [r[@"raw"] isKindOfClass:[NSString class]] ? r[@"raw"] : nil;
+        } @catch (NSException *e) {
+            raw = [NSString stringWithFormat:@"扫描异常：%@", e.reason];
+        }
+        [self liush_append:[NSString stringWithFormat:@"%@\n----------------------------", raw ?: @"扫描失败"]];
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) s = weakSelf;
             if (s) { s.title = @"WiFi 工具箱"; s.testing = NO; }
@@ -323,9 +367,18 @@
         self.testing = YES;
         [self liush_append:[NSString stringWithFormat:@"----- 端口探测 %@ 开始 -----\n", host]];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            NSDictionary *r = [LiushWiFiStrongestNetDiag liush_wifistrongest_probeHost:host ports:nil];
-            [self liush_append:[NSString stringWithFormat:@"%@\n----------------------------", r[@"raw"] ?: @"探测失败"]];
-            if (self) self.testing = NO;
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            @try {
+                NSDictionary *r = [LiushWiFiStrongestNetDiag liush_wifistrongest_probeHost:host ports:nil];
+                [self liush_append:[NSString stringWithFormat:@"%@\n----------------------------", r[@"raw"] ?: @"探测失败"]];
+            } @catch (NSException *e) {
+                [self liush_append:[NSString stringWithFormat:@"端口探测异常：%@\n----------------------------", e.reason]];
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) s = weakSelf;
+                if (s) s.testing = NO;
+            });
         });
     }];
 }
@@ -338,9 +391,18 @@
         self.testing = YES;
         [self liush_append:[NSString stringWithFormat:@"----- DNS 解析 %@ -----\n", host]];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            NSDictionary *r = [LiushWiFiStrongestNetDiag liush_wifistrongest_resolveHost:host];
-            [self liush_append:[NSString stringWithFormat:@"%@\n----------------------------", r[@"raw"] ?: @"解析失败"]];
-            if (self) self.testing = NO;
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            @try {
+                NSDictionary *r = [LiushWiFiStrongestNetDiag liush_wifistrongest_resolveHost:host];
+                [self liush_append:[NSString stringWithFormat:@"%@\n----------------------------", r[@"raw"] ?: @"解析失败"]];
+            } @catch (NSException *e) {
+                [self liush_append:[NSString stringWithFormat:@"DNS 解析异常：%@\n----------------------------", e.reason]];
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) s = weakSelf;
+                if (s) s.testing = NO;
+            });
         });
     }];
 }

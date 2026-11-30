@@ -212,6 +212,7 @@ static void liush_wifistrongest_hookLayout(id self, SEL _cmd) {
 #pragma mark - 挂载（精确类名优先 + WF 前缀容错；不硬卡进程名）
 
 static BOOL liush_wifistrongest_hookClass(Class cls, NSMutableArray<NSString *> *hooked) {
+    if (!cls) return NO;  // v5.6.2：懒加载框架类可能尚未加载，NULL 类绝不喂 runtime API
     BOOL did = NO;
     SEL sels[] = {
         @selector(tableView:willDisplayCell:forRowAtIndexPath:),
@@ -237,11 +238,101 @@ static BOOL liush_wifistrongest_hookClass(Class cls, NSMutableArray<NSString *> 
     return did;
 }
 
+// v5.6.2 关键修复：懒加载时序。WFAirportViewController 等 WF 类在 AirPortUI
+// 框架里，Preferences 进程刚启动（本文件 %ctor 执行时）框架还没 dlopen，
+// objc_getClass 全部返回 NULL——v5.6.1 因此一个 hook 都没挂上，「WiFi 页无显示」。
+// 修法：钩住 PSListController（iOS 16 WiFi 页就是它的子类，且设置面板启动即加载），
+// 每次打开任何设置页（含 WiFi 页）都重试挂载；此时框架必然已加载。
+static IMP liush_wifistrongest_origPSViewDidLoad = NULL;
+static IMP liush_wifistrongest_origPSCellForRow = NULL;
+static IMP liush_wifistrongest_origPSWillDisplay = NULL;
+static const char liush_wifistrongestPSWiFiPageKey = 0;
+
+static void liush_wifistrongest_retryHooks(void) {
+    @try {
+        NSMutableArray<NSString *> *hooked = [NSMutableArray array];
+        NSArray *names = @[ @"WFAirportViewController", @"WFNetworkListCell",
+                            @"WFKnownNetworksViewController", @"WFKnownNetworkDetailsViewController",
+                            @"WiFiSettingsController", @"WiFiDetailsViewController",
+                            @"WiFiSettingsViewController" ];
+        for (NSString *name in names) liush_wifistrongest_hookClass(objc_getClass(name.UTF8String), hooked);
+        if (hooked.count) {
+            [LiushWiFiStrongestLog liush_wifistrongest_log:
+                @"WiFi页注入(v5.6.2)：延迟挂载成功 %lu个 %@", (unsigned long)hooked.count,
+                [hooked componentsJoinedByString:@","]];
+        }
+    } @catch (__unused NSException *e) {}
+}
+
+static void liush_wifistrongest_psViewDidLoad(id self, SEL _cmd) {
+    if (liush_wifistrongest_origPSViewDidLoad)
+        ((void (*)(id, SEL))liush_wifistrongest_origPSViewDidLoad)(self, _cmd);
+    // 每次打开设置页都补挂一次（内部幂等：已挂的方法直接跳过）。
+    liush_wifistrongest_retryHooks();
+    // iOS 16 WiFi 页 = PSListController 子类直接驱动 tableView：类名含 WiFi/AirPort
+    // 的页面走本文件顶部的 decorateCell 装饰（其余设置页零处理零开销）。
+    @try {
+        NSString *name = NSStringFromClass([self class]);
+        BOOL isWiFiPage = [name containsString:@"WiFi"] || [name containsString:@"wifi"] ||
+                          [name containsString:@"AirPort"] || [name containsString:@"Airport"];
+        if (isWiFiPage) objc_setAssociatedObject(self, &liush_wifistrongestPSWiFiPageKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } @catch (__unused NSException *e) {}
+}
+
+static UITableViewCell *liush_wifistrongest_psCellForRow(id self, SEL _cmd, UITableView *tv, NSIndexPath *ip) {
+    UITableViewCell *cell = liush_wifistrongest_origPSCellForRow
+        ? ((UITableViewCell *(*)(id, SEL, UITableView *, NSIndexPath *))liush_wifistrongest_origPSCellForRow)(self, _cmd, tv, ip)
+        : nil;
+    @try {
+        if (cell && objc_getAssociatedObject(self, &liush_wifistrongestPSWiFiPageKey))
+            liush_wifistrongest_decorateCell(cell);
+    } @catch (__unused NSException *e) {}
+    return cell;
+}
+
+static void liush_wifistrongest_psWillDisplay(id self, SEL _cmd, UITableView *tv,
+                                              UITableViewCell *cell, NSIndexPath *ip) {
+    if (liush_wifistrongest_origPSWillDisplay)
+        ((void (*)(id, SEL, UITableView *, UITableViewCell *, NSIndexPath *))liush_wifistrongest_origPSWillDisplay)(self, _cmd, tv, cell, ip);
+    @try {
+        if (cell && objc_getAssociatedObject(self, &liush_wifistrongestPSWiFiPageKey))
+            liush_wifistrongest_decorateCell(cell);
+    } @catch (__unused NSException *e) {}
+}
+
 %ctor {
     @autoreleasepool {
         NSMutableArray<NSString *> *hooked = [NSMutableArray array];
 
-        // 1) 精确类名（GoodWiFi 1.7.1 / iOS 16 实证存在）
+        // 0) v5.6.2 核心：钩 PSListController（设置 App 的所有列表页基类，启动即加载）。
+        //    iOS 16 WiFi 页就是它的子类——这才是当前系统真正驱动的路径；
+        //    WF 类懒加载，等页面打开时由 psViewDidLoad 重试挂载。
+        Class psClass = objc_getClass("PSListController");
+        if (psClass) {
+            SEL psSels[] = {
+                @selector(viewDidLoad),
+                @selector(tableView:cellForRowAtIndexPath:),
+                @selector(tableView:willDisplayCell:forRowAtIndexPath:),
+            };
+            IMP psHooks[] = {
+                (IMP)liush_wifistrongest_psViewDidLoad,
+                (IMP)liush_wifistrongest_psCellForRow,
+                (IMP)liush_wifistrongest_psWillDisplay,
+            };
+            IMP *psOrigs[] = {
+                &liush_wifistrongest_origPSViewDidLoad,
+                &liush_wifistrongest_origPSCellForRow,
+                &liush_wifistrongest_origPSWillDisplay,
+            };
+            for (int i = 0; i < 3; i++) {
+                if (class_getInstanceMethod(psClass, psSels[i])) {
+                    MSHookMessageEx(psClass, psSels[i], psHooks[i], psOrigs[i]);
+                }
+            }
+            [hooked addObject:@"PSListController"];
+        }
+
+        // 1) 精确类名（GoodWiFi 1.7.1 / iOS 16 实证存在；懒加载则由 psViewDidLoad 重试）
         NSArray *exactNames = @[ @"WFAirportViewController", @"WFNetworkListCell",
                                  @"WFKnownNetworksViewController", @"WFKnownNetworkDetailsViewController",
                                  @"WiFiSettingsController", @"WiFiDetailsViewController" ];
@@ -278,7 +369,7 @@ static BOOL liush_wifistrongest_hookClass(Class cls, NSMutableArray<NSString *> 
         if (snapData.length) snap = [NSJSONSerialization JSONObjectWithData:snapData options:0 error:NULL];
         NSUInteger netCount = [snap[@"networks"] isKindOfClass:[NSArray class]] ? [snap[@"networks"] count] : 0;
         [LiushWiFiStrongestLog liush_wifistrongest_log:
-            @"WiFi页注入(v5.6.1)：进程=%@ | 挂载类=%lu个 %@ | 快照网络=%lu | 快照文件=%@",
+            @"WiFi页注入(v5.6.2)：进程=%@ | 挂载类=%lu个 %@ | 快照网络=%lu | 快照文件=%@",
             process, (unsigned long)hooked.count,
             hooked.count ? [hooked componentsJoinedByString:@","] : @"无(页面未打开或类名不匹配)",
             (unsigned long)netCount, snapData.length ? @"有" : @"缺失"];
