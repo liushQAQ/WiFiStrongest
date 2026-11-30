@@ -30,22 +30,23 @@
     self.title = @"WiFi 工具箱";
     self.lastHost = @"8.8.8.8";
 
-    UIToolbar *bar = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 44)];
-    bar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    UIBarButtonItem *flex = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
-    UIBarButtonItem *refresh = [[UIBarButtonItem alloc] initWithTitle:@"刷新" style:UIBarButtonItemStylePlain target:self action:@selector(liush_refresh)];
-    UIBarButtonItem *tools = [[UIBarButtonItem alloc] initWithTitle:@"工具" style:UIBarButtonItemStylePlain target:self action:@selector(liush_toolMenu)];
+    // v5.6.1 修复：工具栏原先加在 view 的 y=0，被设置导航栈的半透明导航栏盖住，
+    // 导致「工具/刷新/复制」三个按钮完全看不见、8 项菜单无从打开。
+    // 改挂到 navigationItem（导航栏本身），100% 可见可点；按用户习惯「工具」放最右。
     UIBarButtonItem *copy = [[UIBarButtonItem alloc] initWithTitle:@"复制" style:UIBarButtonItemStylePlain target:self action:@selector(liush_copy)];
-    bar.items = @[ refresh, flex, tools, flex, copy ];
-    [self.view addSubview:bar];
+    UIBarButtonItem *refresh = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh target:self action:@selector(liush_refresh)];
+    UIBarButtonItem *tools = [[UIBarButtonItem alloc] initWithTitle:@"工具" style:UIBarButtonItemStyleDone target:self action:@selector(liush_toolMenu)];
+    self.navigationItem.rightBarButtonItems = @[ tools, refresh, copy ];
 
-    self.resultView = [[UITextView alloc] initWithFrame:CGRectMake(0, 48, self.view.bounds.size.width, self.view.bounds.size.height - 48)];
+    // 工具栏移到导航栏后，文本框铺满整个内容区（从 y=0 起）。
+    self.resultView = [[UITextView alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, self.view.bounds.size.height)];
     self.resultView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     self.resultView.editable = NO;
     self.resultView.selectable = YES;
     self.resultView.font = [UIFont fontWithName:@"Menlo" size:12] ?: [UIFont systemFontOfSize:12];
     if (@available(iOS 13.0, *)) self.resultView.textColor = [UIColor labelColor];
     self.resultView.backgroundColor = [UIColor clearColor];
+    self.resultView.contentInset = UIEdgeInsetsMake(8, 8, 8, 8);
     [self.view addSubview:self.resultView];
 
     [self liush_refresh];
@@ -109,7 +110,7 @@
     }
     NSString *note = snap[@"note"];
     if (note.length) [text appendFormat:@"\n提示：%@\n", note];
-    [text appendString:@"\n（* = 当前连接；点顶部「Ping/路由/漫游」开始诊断，结果追加在下方）\n"];
+    [text appendString:@"\n（* = 当前连接；点右上角「工具」打开 8 项调试菜单，结果追加在下方）\n"];
     self.resultView.text = text;
 }
 
@@ -273,7 +274,7 @@
     }
     [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     sheet.popoverPresentationController.sourceView = self.view;
-    sheet.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width/2, 44, 1, 1);
+    sheet.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width - 30, 30, 1, 1);
     [self presentViewController:sheet animated:YES completion:nil];
 }
 
