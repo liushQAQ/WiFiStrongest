@@ -22,8 +22,7 @@
 #import <ifaddrs.h>
 #import <netdb.h>
 #import <poll.h>
-#import <net/route.h>
-#import <sys/sysctl.h>
+#import <stdio.h>
 
 extern char **environ;
 
