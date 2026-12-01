@@ -8,9 +8,7 @@ include LiushWiFiStrongestBuild.mk
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = LiushWiFiStrongest
-# v5.5.0：NetDiag 只在设置面板 bundle 编译（工具箱用），不进 SpringBoard dylib——
-# 引擎侧保持零改动、零新增依赖，绝不触碰关联路径。
-LiushWiFiStrongest_FILES = $(wildcard Hooks/*.xm) $(filter-out Sources/LiushWiFiStrongestNetDiag.m,$(wildcard Sources/*.m))
+LiushWiFiStrongest_FILES = $(wildcard Hooks/*.xm Sources/*.m)
 LiushWiFiStrongest_CFLAGS = -fobjc-arc -I./Headers -I./Sources
 LiushWiFiStrongest_FRAMEWORKS = UIKit Foundation CoreFoundation
 LiushWiFiStrongest_LIBRARIES = substrate

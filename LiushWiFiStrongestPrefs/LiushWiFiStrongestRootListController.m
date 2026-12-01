@@ -3,7 +3,6 @@
 #import "LiushWiFiStrongestConfig.h"
 #import "LiushWiFiStrongestLog.h"
 #import "LiushWiFiStrongestWhitelistController.h"
-#import "LiushWiFiStrongestToolsController.h"
 #import "LiushWiFiStrongestCrashCollector.h"
 #import <Preferences/PSSpecifier.h>
 #import <UIKit/UIKit.h>
@@ -36,19 +35,6 @@
             self.whitelistSpecifier = link;
             break;
         }
-        // v5.5.0：WiFi 工具箱（BSSID/频段/信号查看 + ping/路由/漫游测试）
-        [items addObject:[PSSpecifier preferenceSpecifierNamed:@"WiFi 工具箱" target:self
-                     set:nil get:nil detail:nil cell:PSGroupCell edit:nil]];
-        PSSpecifier *tools = [PSSpecifier preferenceSpecifierNamed:@"查看 WiFi 信息 / 网络诊断"
-                                                            target:self
-                                                               set:nil
-                                                               get:nil
-                                                            detail:[LiushWiFiStrongestToolsController class]
-                                                              cell:PSLinkCell
-                                                              edit:nil];
-        [tools setProperty:@"查看当前网络的 BSSID、信道、2.4G/5G 频段、加密与信号，附近网络列表，以及 ping / 路由追踪 / 漫游测试。只读快照 + 系统 ping，不碰关联。"
-                forKey:@"footerText"];
-        [items addObject:tools];
         [items addObject:[PSSpecifier preferenceSpecifierNamed:@"诊断" target:self
                      set:nil get:nil detail:nil cell:PSGroupCell edit:nil]];
         [self liush_wifistrongest_addButton:@"运行自检（写日志）" action:@selector(liush_wifistrongest_selfCheck:) to:items];
