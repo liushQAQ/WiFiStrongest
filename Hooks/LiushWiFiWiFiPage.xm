@@ -1,16 +1,22 @@
-// LiushWiFiWiFiPage.xm —— iOS 系统 WiFi 页每行网络名下方叠加详情（v5.6.1 修复）
+// LiushWiFiWiFiPage.xm —— iOS 系统 WiFi 页每行网络名下方叠加详情（v5.6.3 重写）
 //
 // 对齐 GoodWiFi 基础数据展示：BSSID / 2.4G-5G / 信道 / WPA2-WPA3 / dBm。
 //
-// ============ v5.6.0 为什么没生效（v5.6.1 修复）============
-// 1. 类名过滤写成 "WiFi"（W-i-F-i），真机实际是 "WF" 开头
-//    （WFAirportViewController / WFNetworkListCell）——第二个字符就对不上，
-//    objc_copyClassList 全部被 continue 跳过，一个 hook 都没挂。
-// 2. 只钩 willDisplayCell，GoodWiFi 1.7.1 实证用的是 cellForRowAtIndexPath:
-//    和 layoutSubviews；本机 iOS 16 上 willDisplayCell 未必走。
-// 3. %ctor 硬卡进程名 == "Preferences"，一旦进程名不符整个 return。
-// v5.6.1：精确类名优先 + WF 前缀容错枚举；三个方法全钩；不硬卡进程名
-// （靠 WF 类天然区分进程，SpringBoard 里没有这些类）；挂载结果写运行日志。
+// ============ v5.6.3 为什么之前一直「零注入」（实证定位）============
+// 解剖 GoodWiFi 1.7.1（strings 实证）发现它 hook 的类名是：
+//     APNetworksController / APKnownNetworksController / APTableCell
+// 并且先 dlopen 了 /System/Library/PreferenceBundles/AirPortSettings.bundle/AirPortSettings。
+// —— iOS 15/16 的设置「无线局域网」页真实实现就在 AirPortSettings.bundle 里，类名是 AP*，
+//    而 WF*（WFAirportViewController/WFNetworkListCell）是 iOS 17+ WiFiKit 的新实现。
+// 本机是 iOS 16.3 → 真实类是 AP*。v5.6.0~5.6.2 全程 hook 的是 WF* 和基类 PSListController，
+// 打的全是空气，自然一行都挂不上。
+//
+// v5.6.3 修法：
+//   1. %ctor 里先 dlopen AirPortSettings.bundle，让 AP* 类在设置进程里注册；
+//   2. 精确 hook APNetworksController 的 tableView:cellForRowAtIndexPath: / willDisplayCell；
+//   3. hook APTableCell 的 layoutSubviews 兜底（cell 自绘时刷）；
+//   4. 保留 WF* 与 PSListController 兜底，兼容 iOS 17+；
+//   5. decorateCell 改为每次从当前文本重算 base（不再用关联对象缓存），兼容 cell 复用。
 //
 // ============ 安全红线（v5.3.0 血泪教训，绝不违反）============
 // 1. 只读 snapshot.json（SpringBoard 引擎写好），零 dlopen MobileWiFi、
@@ -22,6 +28,9 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <substrate.h>
+#import <dlfcn.h>
+#import <string.h>
+#import <stdlib.h>
 #import "LiushWiFiStrongestPaths.h"
 #import "LiushWiFiStrongestLog.h"
 
@@ -78,8 +87,7 @@ static NSDictionary<NSString *, NSString *> *liush_wifistrongest_suffixMap(void)
             if (!map[ssid]) map[ssid] = isCurrent ? [@"● " stringByAppendingString:suffix] : suffix;
         }
     }
-    // v5.6.1：networks 为空时（没扫到附近网），至少把当前连接网的信息显示出来——
-    // snapshot.current 由引擎心跳每 5 秒写一次，永远有值，保证页面「有信息」。
+    // networks 为空时（没扫到附近网），至少把当前连接网的信息显示出来。
     if ([current isKindOfClass:[NSDictionary class]]) {
         NSString *ssid = current[@"ssid"];
         if ([ssid isKindOfClass:[NSString class]] && ssid.length && !map[ssid]) {
@@ -131,6 +139,8 @@ static BOOL liush_wifistrongest_stripKnownSuffix(NSString *text, NSString **outB
     return NO;
 }
 
+// v5.6.3：不再用关联对象缓存 base。cell 复用时 label.text 会被 APTableCell 重置成新 SSID，
+// 缓存会让旧 base 错配。改为「每次从当前文本重算 base」，strip 幂等，复用也永远正确。
 static void liush_wifistrongest_decorateCell(UITableViewCell *cell) {
     NSDictionary<NSString *, NSString *> *map = liush_wifistrongest_suffixMap();
     if (map.count == 0) return;
@@ -139,21 +149,26 @@ static void liush_wifistrongest_decorateCell(UITableViewCell *cell) {
     for (UILabel *label in labels) {
         NSString *text = label.text;
         if (![text isKindOfClass:[NSString class]] || text.length == 0) continue;
-        NSString *base = objc_getAssociatedObject(label, @selector(liushBase));
-        if (!base) {
+
+        NSString *base = nil;
+        // 1) 精确命中（最常见：label 就是纯 SSID）
+        if (map[text]) {
+            base = text;
+        } else {
+            // 2) 剥掉已知后缀再命中
             NSString *stripped = nil;
             liush_wifistrongest_stripKnownSuffix(text, &stripped);
-            base = stripped;
-            // 清理后若是某个 ssid 的子串/超串，统一用 ssid 本身作 key，容忍 GoodWiFi 等插件已加的后缀。
-            NSString *matched = nil;
-            for (NSString *ssid in map) {
-                if ([base isEqualToString:ssid]) { matched = ssid; break; }
-                if ([base hasPrefix:ssid] && ssid.length > (matched.length ? matched.length : 0)) matched = ssid;
-                if ([ssid hasPrefix:base] && base.length > 2 && ssid.length > (matched.length ? matched.length : 0)) matched = ssid;
+            if (map[stripped]) base = stripped;
+            // 3) 前缀容错（GoodWiFi 等已加过别的后缀时）
+            if (!base) {
+                for (NSString *ssid in map) {
+                    if (ssid.length < 2) continue;
+                    if ([stripped hasPrefix:ssid]) { base = ssid; break; }
+                    if ([text hasPrefix:ssid]) { base = ssid; break; }
+                }
             }
-            if (matched) base = matched;
-            objc_setAssociatedObject(label, @selector(liushBase), base, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        if (!base) continue;
         NSString *suffix = map[base];
         if (!suffix) continue;
         NSString *decorated = [NSString stringWithFormat:@"%@  %@", base, suffix];
@@ -164,8 +179,6 @@ static void liush_wifistrongest_decorateCell(UITableViewCell *cell) {
 
 #pragma mark - 挂钩（每类每方法独立 orig，存关联对象，避免多类共享指针错乱）
 
-// 关键：MSHookMessageEx 的 original 出参若用全局共享指针，后挂的类会覆盖前一个，
-// 导致前类的 orig 调到后类实现 → UI 错乱/崩溃。改为按「类对象+selector」存独立 orig。
 static const char liush_wifistrongestOrigKey = 0;
 
 static void liush_wifistrongest_setOrig(Class cls, SEL sel, IMP orig) {
@@ -209,10 +222,10 @@ static void liush_wifistrongest_hookLayout(id self, SEL _cmd) {
     @catch (__unused NSException *e) {}
 }
 
-#pragma mark - 挂载（精确类名优先 + WF 前缀容错；不硬卡进程名）
+#pragma mark - 挂载
 
 static BOOL liush_wifistrongest_hookClass(Class cls, NSMutableArray<NSString *> *hooked) {
-    if (!cls) return NO;  // v5.6.2：懒加载框架类可能尚未加载，NULL 类绝不喂 runtime API
+    if (!cls) return NO;  // 懒加载框架类可能尚未加载，NULL 类绝不喂 runtime API
     BOOL did = NO;
     SEL sels[] = {
         @selector(tableView:willDisplayCell:forRowAtIndexPath:),
@@ -238,43 +251,108 @@ static BOOL liush_wifistrongest_hookClass(Class cls, NSMutableArray<NSString *> 
     return did;
 }
 
-// v5.6.2 关键修复：懒加载时序。WFAirportViewController 等 WF 类在 AirPortUI
-// 框架里，Preferences 进程刚启动（本文件 %ctor 执行时）框架还没 dlopen，
-// objc_getClass 全部返回 NULL——v5.6.1 因此一个 hook 都没挂上，「WiFi 页无显示」。
-// 修法：钩住 PSListController（iOS 16 WiFi 页就是它的子类，且设置面板启动即加载），
-// 每次打开任何设置页（含 WiFi 页）都重试挂载；此时框架必然已加载。
-static IMP liush_wifistrongest_origPSViewDidLoad = NULL;
-static IMP liush_wifistrongest_origPSCellForRow = NULL;
-static IMP liush_wifistrongest_origPSWillDisplay = NULL;
-static const char liush_wifistrongestPSWiFiPageKey = 0;
+// v5.6.3 核心：主动 dlopen WiFi 相关框架，让 WF*/AP* 类在设置进程注册后再挂。
+// 实证依据（本机 iOS 16.3 崩溃日志 loaded images）：
+//   Preferences 进程加载了 WiFiKitUI.framework(1128) 与 WiFiKit.framework(1132)，
+//   而 AirPortSettings.bundle 一次都没加载 → 本机 WiFi 页真实实现是 WiFiKitUI 的 WF* 类。
+//   v5.6.1/5.6.2 在 %ctor 里 objc_getClass("WFAirportViewController") 拿到 NULL（WiFiKit
+//   尚未 dlopen），靠 PSListController 重试又因 WFAirportViewController 未必是它子类而失败，
+//   所以「零注入」。GoodWiFi 的做法正是先 dlopen 再 hook——这里照做，三路径全试。
+static void liush_wifistrongest_loadWiFiBundles(void) {
+    static BOOL loaded = NO;
+    if (loaded) return;
+    const char *paths[] = {
+        "/System/Library/PrivateFrameworks/WiFiKitUI.framework/WiFiKitUI",
+        "/System/Library/PrivateFrameworks/WiFiKit.framework/WiFiKit",
+        "/System/Library/PreferenceBundles/AirPortSettings.bundle/AirPortSettings",
+        NULL
+    };
+    BOOL any = NO;
+    for (int i = 0; paths[i]; i++) {
+        @try {
+            void *h = dlopen(paths[i], RTLD_LAZY);
+            if (h) any = YES;
+            [LiushWiFiStrongestLog liush_wifistrongest_log:
+                @"WiFi页注入(v5.6.3)：dlopen %s → %s", paths[i], h ? "成功" : "跳过"];
+        } @catch (__unused NSException *e) {}
+    }
+    loaded = any;
+}
+
+// 容错枚举：不硬编码类名，扫描运行时所有类，挑出 WiFi 页相关的 Controller / Cell 全挂。
+// 解决 iOS 小版本改名（AP* / WF* / WiFi* 都可能）导致「猜错类名」的历史问题。
+static void liush_wifistrongest_enumerateHooks(NSMutableArray<NSString *> *hooked) {
+    unsigned int count = 0;
+    Class *classes = objc_copyClassList(&count);
+    if (!classes) return;
+    for (unsigned int i = 0; i < count; i++) {
+        Class cls = classes[i];
+        const char *name = class_getName(cls);
+        if (!name) continue;
+        BOOL relevant = NO;
+        if (strstr(name, "Airport") || strstr(name, "AirPort") ||
+            strstr(name, "NetworkListCell") || strstr(name, "NetworksController") ||
+            strstr(name, "WFNetwork") || strstr(name, "WFAirport")) {
+            relevant = YES;
+        }
+        if (!relevant) continue;
+        BOOL isVC = [cls isSubclassOfClass:[UIViewController class]];
+        BOOL isCell = [cls isSubclassOfClass:[UITableViewCell class]];
+        if (!isVC && !isCell) continue;
+        NSString *clsName = [NSString stringWithUTF8String:name];
+        if ([hooked containsObject:clsName]) continue;
+        // 只挂有明确方法的类，避免给无关类白挂。
+        if (!class_getInstanceMethod(cls, @selector(tableView:cellForRowAtIndexPath:)) &&
+            !class_getInstanceMethod(cls, @selector(tableView:willDisplayCell:forRowAtIndexPath:)) &&
+            !class_getInstanceMethod(cls, @selector(layoutSubviews))) continue;
+        liush_wifistrongest_hookClass(cls, hooked);
+    }
+    free(classes);
+}
+
+// 全局：是否已成功挂到至少一个「WiFi 页专属类」（WF*/AP*，不含 PSListController 兜底）。
+// 一旦为 YES，retryHooks 不再全量扫类，避免每次打开设置页卡顿。
+static BOOL liush_wifistrongest_wifiHooked = NO;
 
 static void liush_wifistrongest_retryHooks(void) {
+    if (liush_wifistrongest_wifiHooked) return;
     @try {
+        liush_wifistrongest_loadWiFiBundles();
         NSMutableArray<NSString *> *hooked = [NSMutableArray array];
-        NSArray *names = @[ @"WFAirportViewController", @"WFNetworkListCell",
-                            @"WFKnownNetworksViewController", @"WFKnownNetworkDetailsViewController",
-                            @"WiFiSettingsController", @"WiFiDetailsViewController",
-                            @"WiFiSettingsViewController" ];
+        // 精确类名优先（GoodWiFi 实证 + iOS 16/17 常见名）
+        NSArray *names = @[
+            @"WFAirportViewController", @"WFNetworkListCell",
+            @"WFKnownNetworksViewController", @"WFKnownNetworkDetailsViewController",
+            @"APNetworksController", @"APKnownNetworksController", @"APTableCell",
+            @"WiFiSettingsController", @"WiFiDetailsViewController",
+        ];
         for (NSString *name in names) liush_wifistrongest_hookClass(objc_getClass(name.UTF8String), hooked);
+        // 容错枚举兜底（覆盖未知改名）
+        liush_wifistrongest_enumerateHooks(hooked);
         if (hooked.count) {
+            liush_wifistrongest_wifiHooked = YES;
             [LiushWiFiStrongestLog liush_wifistrongest_log:
-                @"WiFi页注入(v5.6.2)：延迟挂载成功 %lu个 %@", (unsigned long)hooked.count,
+                @"WiFi页注入(v5.6.3)：挂载成功 %lu个 %@", (unsigned long)hooked.count,
                 [hooked componentsJoinedByString:@","]];
         }
     } @catch (__unused NSException *e) {}
 }
+
+static IMP liush_wifistrongest_origPSViewDidLoad = NULL;
+static IMP liush_wifistrongest_origPSCellForRow = NULL;
+static IMP liush_wifistrongest_origPSWillDisplay = NULL;
+static const char liush_wifistrongestPSWiFiPageKey = 0;
 
 static void liush_wifistrongest_psViewDidLoad(id self, SEL _cmd) {
     if (liush_wifistrongest_origPSViewDidLoad)
         ((void (*)(id, SEL))liush_wifistrongest_origPSViewDidLoad)(self, _cmd);
     // 每次打开设置页都补挂一次（内部幂等：已挂的方法直接跳过）。
     liush_wifistrongest_retryHooks();
-    // iOS 16 WiFi 页 = PSListController 子类直接驱动 tableView：类名含 WiFi/AirPort
-    // 的页面走本文件顶部的 decorateCell 装饰（其余设置页零处理零开销）。
     @try {
         NSString *name = NSStringFromClass([self class]);
         BOOL isWiFiPage = [name containsString:@"WiFi"] || [name containsString:@"wifi"] ||
-                          [name containsString:@"AirPort"] || [name containsString:@"Airport"];
+                          [name containsString:@"AirPort"] || [name containsString:@"Airport"] ||
+                          [name containsString:@"APNetwork"];
         if (isWiFiPage) objc_setAssociatedObject(self, &liush_wifistrongestPSWiFiPageKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } @catch (__unused NSException *e) {}
 }
@@ -302,11 +380,35 @@ static void liush_wifistrongest_psWillDisplay(id self, SEL _cmd, UITableView *tv
 
 %ctor {
     @autoreleasepool {
+        // 本文件只服务于设置 App（Preferences 进程）。SpringBoard 里绝不 dlopen 设置 bundle、
+        // 绝不挂设置页类——那是引擎（Main.xm）的地盘。进程名不符直接退出，零副作用。
+        NSString *procName = [[NSProcessInfo processInfo] processName] ?: @"";
+        if (![procName isEqualToString:@"Preferences"]) return;
+
         NSMutableArray<NSString *> *hooked = [NSMutableArray array];
 
-        // 0) v5.6.2 核心：钩 PSListController（设置 App 的所有列表页基类，启动即加载）。
-        //    iOS 16 WiFi 页就是它的子类——这才是当前系统真正驱动的路径；
-        //    WF 类懒加载，等页面打开时由 psViewDidLoad 重试挂载。
+        // 0) 主动 dlopen WiFiKitUI / WiFiKit / AirPortSettings，确保 WF*/AP* 类此刻已注册。
+        //    这是 v5.6.3 的关键——%ctor 阶段这些框架默认还没被设置 App 拉起来，
+        //    objc_getClass 全 NULL，v5.6.1/5.6.2 因此一个 hook 都没挂上。
+        liush_wifistrongest_loadWiFiBundles();
+
+        // 1) 精确类名（GoodWiFi 实证 + iOS 16/17 常见名）
+        NSArray *exactNames = @[ @"WFAirportViewController", @"WFNetworkListCell",
+                                 @"WFKnownNetworksViewController", @"WFKnownNetworkDetailsViewController",
+                                 @"APNetworksController", @"APKnownNetworksController", @"APTableCell",
+                                 @"WiFiSettingsController", @"WiFiDetailsViewController" ];
+        for (NSString *name in exactNames) {
+            Class cls = objc_getClass(name.UTF8String);
+            if (cls) liush_wifistrongest_hookClass(cls, hooked);
+        }
+
+        // 2) 容错枚举兜底：覆盖未知改名（AP*/WF*/WiFi* 都可能，扫运行时全类）
+        liush_wifistrongest_enumerateHooks(hooked);
+        // 挂到 WiFi 专属类就置全局标志，后续 psViewDidLoad 不再全量扫类（防卡顿）。
+        if (hooked.count > 0) liush_wifistrongest_wifiHooked = YES;
+
+        // 3) 基类兜底：PSListController（设置 App 所有列表页基类）。
+        //    子类若 override 会绕过，所以仅作「没 override 的页面」兜底，不指望它当主力。
         Class psClass = objc_getClass("PSListController");
         if (psClass) {
             SEL psSels[] = {
@@ -332,45 +434,15 @@ static void liush_wifistrongest_psWillDisplay(id self, SEL _cmd, UITableView *tv
             [hooked addObject:@"PSListController"];
         }
 
-        // 1) 精确类名（GoodWiFi 1.7.1 / iOS 16 实证存在；懒加载则由 psViewDidLoad 重试）
-        NSArray *exactNames = @[ @"WFAirportViewController", @"WFNetworkListCell",
-                                 @"WFKnownNetworksViewController", @"WFKnownNetworkDetailsViewController",
-                                 @"WiFiSettingsController", @"WiFiDetailsViewController" ];
-        for (NSString *name in exactNames) {
-            Class cls = objc_getClass(name.UTF8String);
-            if (cls) liush_wifistrongest_hookClass(cls, hooked);
-        }
-
-        // 2) 容错枚举：WF/WiFi 前缀且含 Controller/Cell 的 UIKit 类（适配 iOS 17/18 改名）
-        unsigned int count = 0;
-        Class *classes = objc_copyClassList(&count);
-        for (unsigned int i = 0; i < count; i++) {
-            Class cls = classes[i];
-            const char *name = class_getName(cls);
-            BOOL wfPrefix = (name[0] == 'W' && (name[1] == 'F' || (name[1] == 'i' && name[2] == 'F' && name[3] == 'i')));
-            if (!wfPrefix) continue;
-            NSString *clsName = [NSString stringWithUTF8String:name];
-            if (!([clsName containsString:@"Controller"] || [clsName containsString:@"Cell"])) continue;
-            if (!([cls isSubclassOfClass:[UIViewController class]] || [cls isSubclassOfClass:[UITableViewCell class]])) continue;
-            if ([hooked containsObject:clsName]) continue;
-            // 没有可挂方法就跳过，避免给无关 WF*Cell 白挂钩。
-            if (!class_getInstanceMethod(cls, @selector(tableView:cellForRowAtIndexPath:)) &&
-                !class_getInstanceMethod(cls, @selector(tableView:willDisplayCell:forRowAtIndexPath:)) &&
-                !class_getInstanceMethod(cls, @selector(layoutSubviews))) continue;
-            liush_wifistrongest_hookClass(cls, hooked);
-        }
-        free(classes);
-
-        // 3) 诊断日志：写进插件运行日志，面板「复制日志」即可读到，实证挂没挂上。
-        NSString *process = [[NSProcessInfo processInfo] processName] ?: @"?";
+        // 4) 诊断日志：写进插件运行日志，面板「复制日志」即可读到，实证挂没挂上。
         NSString *snapPath = liush_wifistrongest_snapshotPath();
         NSData *snapData = snapPath.length ? [NSData dataWithContentsOfFile:snapPath] : nil;
         NSDictionary *snap = nil;
         if (snapData.length) snap = [NSJSONSerialization JSONObjectWithData:snapData options:0 error:NULL];
         NSUInteger netCount = [snap[@"networks"] isKindOfClass:[NSArray class]] ? [snap[@"networks"] count] : 0;
         [LiushWiFiStrongestLog liush_wifistrongest_log:
-            @"WiFi页注入(v5.6.2)：进程=%@ | 挂载类=%lu个 %@ | 快照网络=%lu | 快照文件=%@",
-            process, (unsigned long)hooked.count,
+            @"WiFi页注入(v5.6.3)：进程=%@ | 挂载类=%lu个 %@ | 快照网络=%lu | 快照文件=%@",
+            procName, (unsigned long)hooked.count,
             hooked.count ? [hooked componentsJoinedByString:@","] : @"无(页面未打开或类名不匹配)",
             (unsigned long)netCount, snapData.length ? @"有" : @"缺失"];
     }

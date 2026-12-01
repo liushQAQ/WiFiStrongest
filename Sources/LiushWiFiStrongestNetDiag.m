@@ -502,30 +502,38 @@ extern char **environ;
 
 // 扫单个 IP 是否存活 + 拿 MAC（ping + arp 缓存）。
 + (NSDictionary *)liush_wifistrongest_probeLanIP:(NSString *)ip {
-    BOOL alive = NO;
-    NSDictionary *ping = [self liush_wifistrongest_pingHost:ip count:1 timeout:0.6];
-    alive = [ping[@"ok"] boolValue];
-    NSString *mac = @"";
-    NSString *arpBin = [self liush_wifistrongest_binaryAt:(const char *const[]){"/usr/sbin/arp", "/sbin/arp", NULL}];
-    if (arpBin.length) {
-        NSString *out = [self liush_wifistrongest_runBinary:arpBin args:@[ip] hardTimeout:2.0 status:NULL] ?: @"";
-        NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:
-            @"([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})" options:0 error:NULL];
-        NSTextCheckingResult *m = [re firstMatchInString:out options:0 range:NSMakeRange(0, out.length)];
-        if (m.numberOfRanges >= 2) mac = [out substringWithRange:[m rangeAtIndex:1]];
+    // v5.6.3 血泪修复：本方法在并发扫描线程（liush.wifistrongest.lanscan）里被 254 个 block
+    // 同时调用。只要内部任何一步抛 NSException（正则、substring、posix_spawn），异常会在
+    // GCD 工作线程上逃逸 → __objc_terminate → Preferences 直接崩（实测 KERN_INVALID_ADDRESS 0xc1）。
+    // 整函数包 @try，出错就返回一个「离线」安全字典，绝不让异常外泄。
+    @try {
+        BOOL alive = NO;
+        NSDictionary *ping = [self liush_wifistrongest_pingHost:ip count:1 timeout:0.6];
+        alive = [ping[@"ok"] boolValue];
+        NSString *mac = @"";
+        NSString *arpBin = [self liush_wifistrongest_binaryAt:(const char *const[]){"/usr/sbin/arp", "/sbin/arp", NULL}];
+        if (arpBin.length) {
+            NSString *out = [self liush_wifistrongest_runBinary:arpBin args:@[ip] hardTimeout:2.0 status:NULL] ?: @"";
+            NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:
+                @"([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})" options:0 error:NULL];
+            NSTextCheckingResult *m = [re firstMatchInString:out options:0 range:NSMakeRange(0, out.length)];
+            if (m.numberOfRanges >= 2) mac = [out substringWithRange:[m rangeAtIndex:1]];
+        }
+        // 厂商 OUI 只列常见前几位，够用即可
+        NSString *vendor = @"";
+        if (mac.length >= 8) {
+            NSString *oui = [[mac substringToIndex:8] uppercaseString];
+            NSDictionary *known = @{
+                @"00:1A:2B":@"TP-LINK", @"14:CF:92":@"TP-LINK", @"50:3A:A0":@"HUAWEI",
+                @"00:1D:7E":@"Cisco", @"00:26:BB":@"Apple", @"3C:22:FB":@"Apple",
+                @"B8:27:EB":@"RaspberryPi", @"DC:9F:DB":@"Ubiquiti", @"00:0C:29":@"VMware",
+            };
+            vendor = known[oui] ?: @"";
+        }
+        return @{ @"ip": ip ?: @"-", @"mac": mac.length ? mac : @"-", @"vendor": vendor, @"alive": @(alive) };
+    } @catch (__unused NSException *e) {
+        return @{ @"ip": ip ?: @"-", @"mac": @"-", @"vendor": @"", @"alive": @NO };
     }
-    // 厂商 OUI 只列常见前几位，够用即可
-    NSString *vendor = @"";
-    if (mac.length >= 8) {
-        NSString *oui = [[mac substringToIndex:8] uppercaseString];
-        NSDictionary *known = @{
-            @"00:1A:2B":@"TP-LINK", @"14:CF:92":@"TP-LINK", @"50:3A:A0":@"HUAWEI",
-            @"00:1D:7E":@"Cisco", @"00:26:BB":@"Apple", @"3C:22:FB":@"Apple",
-            @"B8:27:EB":@"RaspberryPi", @"DC:9F:DB":@"Ubiquiti", @"00:0C:29":@"VMware",
-        };
-        vendor = known[oui] ?: @"";
-    }
-    return @{ @"ip": ip, @"mac": mac.length ? mac : @"-", @"vendor": vendor, @"alive": @(alive) };
 }
 
 // 并发扫网段 1..254，限制并发数，避免开太多 ping 进程。
@@ -543,15 +551,32 @@ extern char **environ;
         if (cancel && cancel()) break;
         dispatch_semaphore_wait(conc, DISPATCH_TIME_FOREVER);
         dispatch_group_async(group, worker, ^{
-            NSString *ip = [NSString stringWithFormat:@"%@.%ld", prefix, (long)i];
-            NSDictionary *r = [self liush_wifistrongest_probeLanIP:ip];
-            @synchronized(results) { [results addObject:r]; }
-            done++;
-            if (progress) progress(done, total);
-            dispatch_semaphore_signal(conc);
+            // v5.6.3 崩溃修复（实测 .ips：线程 liush.wifistrongest.lanscan，
+            // EXC_BAD_ACCESS 0xc1）：GCD 工作线程上任何未捕获 NSException 都会
+            // 直接 __objc_terminate 打死 Preferences。旧版此处无 @try，一崩即闪退。
+            // 现在：整个 block 包 @try/@catch，且 signal 放 @finally 保证一定释放，
+            // 否则一旦异常逃逸信号量永不回收，group 永远等不到 → 工具卡死。
+            @try {
+                NSString *ip = [NSString stringWithFormat:@"%@.%ld", prefix, (long)i];
+                NSDictionary *r = [self liush_wifistrongest_probeLanIP:ip];
+                if (r) {
+                    @synchronized(results) { [results addObject:r]; }
+                }
+            } @catch (__unused NSException *e) {
+                // 单点探测失败就跳过，绝不上抛
+            } @finally {
+                @synchronized(results) {
+                    done++;
+                    if (progress) {
+                        @try { progress(done, total); } @catch (__unused NSException *e) {}
+                    }
+                }
+                dispatch_semaphore_signal(conc);
+            }
         });
     }
-    dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+    // 加超时兜底：即使某 block 异常导致计数异常，也不会无限等待（最多 90 秒）。
+    dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(90 * NSEC_PER_SEC)));
     [results sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         NSArray *pa = [a[@"ip"] componentsSeparatedByString:@"."];
         NSArray *pb = [b[@"ip"] componentsSeparatedByString:@"."];
